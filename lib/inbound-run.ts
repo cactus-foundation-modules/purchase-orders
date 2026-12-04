@@ -2,6 +2,7 @@ import { prisma } from '@/lib/db/prisma'
 import { recordAudit } from './audit'
 import { anythingToInvoice, leftToInvoice, portalInvoiceLines } from './portal-invoice'
 import { billTotals, dueDateFor, firstInvoiceCharges, highestTaxRate } from './billing'
+import { matchPartInvoice, partInvoiceMiss, partInvoiceNote } from './part-invoice'
 import {
   DuplicateInvoiceError, createBill, listBillableLines, refreshBillMatch, setBillAttachment,
 } from './bills'
@@ -620,17 +621,18 @@ async function fileOn(
     }
   }
 
-  // An invoice: a DRAFT bill for everything still left to invoice, priced at
-  // the ORDER's prices - lib/portal-invoice.ts, the same rule the supplier's own
-  // link follows. Their total is kept beside our arithmetic, never in place of it.
+  // An invoice: a DRAFT bill for everything still left to invoice - or, for a
+  // part invoice, for the lines its total comes to - priced at the ORDER's
+  // prices (lib/portal-invoice.ts, the same rule the supplier's own link
+  // follows). Their total is kept beside our arithmetic, never in place of it.
   //
-  // Two DIFFERENT invoices for one order (a part delivery invoiced twice): in
-  // one run, which is the usual case - one batch file, one email - they are
-  // filed in turn, the first takes everything left and the second finds
-  // nothing left and waits on the Paperwork list. Should two runs file them at
-  // the same instant, each bills everything left; their stated totals then
-  // disagree with our arithmetic and both bills show the variance. Either way a
-  // person sorts out the split, which is what a part-invoiced order needs.
+  // Two DIFFERENT invoices for one order (a part delivery invoiced twice) are
+  // filed in turn, each for the lines its own total comes to, and the order
+  // stays open for the next until everything on it is invoiced. Should two
+  // runs file them at the same instant, both read the same "left to invoice";
+  // a part invoice is then matched against lines the other may also have
+  // taken, the match on the bill shows the over-invoicing, and a person sorts
+  // out the split.
   const invoiceNumber = (ref ?? '').trim()
   if (!invoiceNumber) return { ok: false, reason: 'No invoice number could be read off it, and a bill cannot be filed without one.' }
 
@@ -649,15 +651,14 @@ async function fileOn(
   if (!anythingToInvoice(billable)) {
     return { ok: false, reason: `Everything on ${order.number} has already been invoiced, so this has not been filed as a bill.` }
   }
-  const ticks = billable
-    .filter((line) => leftToInvoice(line) > 0)
-    .map((line) => ({ lineId: line.orderLineId, qty: String(Number(leftToInvoice(line).toFixed(3))) }))
-  const drafted = portalInvoiceLines(billable, ticks, {
+  const defaults = {
     categoryId: supplier?.defaultCategoryId || config.defaultCategoryId || null,
     vatTreatment: supplier?.defaultVatTreatment ?? null,
     vatRateCode: supplier?.defaultVatRateCode ?? null,
-  })
-  if (!drafted.ok) return { ok: false, reason: drafted.reason }
+  }
+  const everythingLeft = billable
+    .filter((line) => leftToInvoice(line) > 0)
+    .map((line) => ({ lineId: line.orderLineId, qty: String(Number(leftToInvoice(line).toFixed(3))) }))
 
   const invoiceDate = row.docDate ?? row.receivedAt?.slice(0, 10) ?? new Date().toISOString().slice(0, 10)
   const statedTotal = absoluteAmount(row.total)
@@ -665,22 +666,54 @@ async function fileOn(
   // on the bill screen - without them every invoice on an order that has
   // either would disagree with our arithmetic, and a bill filed by hand would
   // come in short by both and the VAT on them.
-  const charges = firstInvoiceCharges(order, billable)
-  const totals = billTotals({
-    lines: drafted.lines,
-    carriageAmount: charges.carriageAmount,
-    carriageTaxRatePercent: highestTaxRate(drafted.lines),
-    surchargeAmount: charges.surchargeAmount,
-  })
+  const orderCharges = firstInvoiceCharges(order, billable)
+  const draft = (ticks: { lineId: string; qty: string }[], charges: { carriageAmount: string; surchargeAmount: string }) => {
+    const drafted = portalInvoiceLines(billable, ticks, defaults)
+    if (!drafted.ok) return drafted
+    const totals = billTotals({
+      lines: drafted.lines,
+      carriageAmount: charges.carriageAmount,
+      carriageTaxRatePercent: highestTaxRate(drafted.lines),
+      surchargeAmount: charges.surchargeAmount,
+    })
+    return { ok: true as const, lines: drafted.lines, totals }
+  }
+
+  let bill = draft(everythingLeft, orderCharges)
+  if (!bill.ok) return { ok: false, reason: bill.reason }
 
   // "Everything left" is only the right bill when their invoice says so. A
-  // part invoice, or a separate one for an extra charge, would otherwise be a
-  // bill for the wrong money. A person choosing on the Paperwork list is the
-  // way round it, and gets the variance on the bill to see.
-  if (!userId) {
-    const problem = invoiceTotalProblem(row.total, totals.total, order, config.priceVarianceTolerancePercent)
-    if (problem) return { ok: false, reason: problem }
+  // supplier who invoices what they have shipped now and the rest when it
+  // turns up sends a PART invoice, and billing everything left on the strength
+  // of it is a bill for the wrong money - and leaves nothing for the second
+  // invoice to go on. So where their total disagrees, the lines it does come to
+  // are worked out (lib/part-invoice.ts) and, when exactly one set fits, the
+  // bill is for those lines alone and the rest stays to be invoiced. When none
+  // fits, or more than one does, it waits for a person; a person filing it from
+  // the Paperwork list gets everything left and the variance on the bill to see.
+  let partOf: string | null = null
+  const problem = invoiceTotalProblem(row.total, bill.totals.total, order, config.priceVarianceTolerancePercent)
+  if (problem) {
+    const part = matchPartInvoice(
+      billable.map((line) => ({
+        orderLineId: line.orderLineId,
+        left: leftToInvoice(line),
+        unitCost: line.unitCost,
+        taxRatePercent: line.taxRatePercent,
+      })),
+      row.total,
+      orderCharges,
+    )
+    if (part.kind === 'match') {
+      const partBill = draft(part.ticks, part.withCharges ? orderCharges : { carriageAmount: '0', surchargeAmount: '0' })
+      if (!partBill.ok) return { ok: false, reason: partBill.reason }
+      bill = partBill
+      partOf = partInvoiceNote(order.number, billable, part.ticks)
+    } else if (!userId) {
+      return { ok: false, reason: `${problem}${partInvoiceMiss(part)}` }
+    }
   }
+  const { lines: billLines, totals } = bill
 
   // The bill before the file, so a second arrival of the same invoice stops at
   // the unique index having stored nothing.
@@ -701,7 +734,7 @@ async function fileOn(
         taxAmount: totals.taxAmount,
         total: totals.total,
         statedTotal,
-        lines: drafted.lines.map((line, index) => ({ ...line, lineTotal: totals.lineTotals[index] ?? '0' })),
+        lines: billLines.map((line, index) => ({ ...line, lineTotal: totals.lineTotals[index] ?? '0' })),
       },
       userId,
       'INBOX',
@@ -714,7 +747,8 @@ async function fileOn(
   }
 
   const mediaId = await deps.store(piece.bytes, piece.filename, kind, order.number)
-  const flag = mediaId ? null : 'The file could not be saved to the media library, so the bill has nothing attached. It is on the email.'
+  const lost = mediaId ? null : 'The file could not be saved to the media library, so the bill has nothing attached. It is on the email.'
+  const flag = [partOf, lost].filter(Boolean).join(' ') || null
   if (mediaId) await setBillAttachment(billId, mediaId, piece.note)
   const match = await refreshBillMatch(billId)
 
@@ -731,7 +765,7 @@ async function fileOn(
     'order',
     order.id,
     'order.invoice_from_email',
-    { ...audit, invoice: invoiceNumber, note: fromEmailNote(row, `Their invoice ${invoiceNumber} entered as a draft bill`) },
+    { ...audit, invoice: invoiceNumber, note: fromEmailNote(row, `Their invoice ${invoiceNumber} entered as a draft bill`) + (partOf ? ` ${partOf}` : '') },
     userId,
   )
 
@@ -743,7 +777,7 @@ async function fileOn(
   return {
     ok: true,
     orderNumber: order.number,
-    filed: { orderId: order.id, filedAs: kind, filedMediaId: mediaId, billId, flag, alert: flag !== null },
+    filed: { orderId: order.id, filedAs: kind, filedMediaId: mediaId, billId, flag, alert: lost !== null },
   }
 }
 

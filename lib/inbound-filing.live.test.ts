@@ -673,7 +673,7 @@ suite('filing supplier paperwork from email, against a real Postgres', () => {
     await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-31a', deps })
     const part = await row('a-31a', 1)
     expect(part!.outcome).toBe('NEEDS_EYES')
-    expect(part!.reason).toBe('Their invoice says £46.80 but £170.34 is left to invoice on PO-00031 - a part invoice or an extra charge? File it by hand.')
+    expect(part!.reason).toBe('Their invoice says £46.80 but £170.34 is left to invoice on PO-00031 - a part invoice or an extra charge? File it by hand. No set of lines on the order comes to their total at the order\'s prices.')
     expect(await mod.bills.listBillsForOrder(id)).toHaveLength(0)
 
     // The one for the whole of it is filed.
@@ -681,6 +681,46 @@ suite('filing supplier paperwork from email, against a real Postgres', () => {
     await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-31b', deps })
     expect((await row('a-31b', 1))!.outcome).toBe('FILED')
     expect(await mod.bills.listBillsForOrder(id)).toHaveLength(1)
+  })
+
+  it('files a part invoice for the lines its total comes to, and the rest on the next one', async () => {
+    // 93 + 2 x 89 + 31.08 = 302.08 net, 362.50 with VAT. They invoice the
+    // pedestal and both cupboards now (325.20) and the last line later (37.30).
+    const rows = await sql<{ id: string }>(
+      `INSERT INTO "po_orders" ("number", "supplier_id", "status", "total")
+       VALUES ('PO-00033', $1, 'ACKNOWLEDGED', 362.50) RETURNING "id"`,
+      ids.acme,
+    )
+    const id = rows[0]!.id
+    for (const [position, description, qty, unitCost] of [
+      [0, 'Pedestal', 1, '93'],
+      [1, 'Cupboard', 2, '89'],
+      [2, 'Extra', 1, '31.08'],
+    ] as const) {
+      await sql(
+        `INSERT INTO "po_order_lines" ("order_id", "position", "description", "qty", "unit_cost", "tax_rate_percent")
+         VALUES ($1, $2, $3, $4, $5::numeric, 20)`,
+        id, position, description, qty, unitCost,
+      )
+    }
+
+    await queueOne('m-33a', 'a-33a', 'INV-33001.pdf', 'media-33a', buildPdf([invoicePage('INV-33001', 'PO-00033', '325.20')], { encrypt: true }))
+    await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-33a', deps })
+    const first = await row('a-33a', 1)
+    expect(first!.outcome).toBe('FILED')
+    expect(first!.flag).toMatch(/A part invoice: their total comes to 1 x Pedestal; 2 x Cupboard/)
+    expect(first!.flag_alert).toBe(false)
+    let bills = await mod.bills.listBillsForOrder(id)
+    expect(bills).toHaveLength(1)
+    expect(Number(bills[0]!.total)).toBe(325.2)
+
+    await queueOne('m-33b', 'a-33b', 'INV-33002.pdf', 'media-33b', buildPdf([invoicePage('INV-33002', 'PO-00033', '37.30')], { encrypt: true }))
+    await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-33b', deps })
+    expect((await row('a-33b', 1))!.outcome).toBe('FILED')
+    bills = await mod.bills.listBillsForOrder(id)
+    expect(bills.map((b) => Number(b.total)).sort((a, b) => a - b)).toEqual([37.3, 325.2])
+    const billable = await mod.bills.listBillableLines(id)
+    expect(billable.every((line) => Number(line.qtyInvoiced) === Number(line.qtyOrdered))).toBe(true)
   })
 
   it('flags a second proforma for a different amount as an extra charge or a revision', async () => {

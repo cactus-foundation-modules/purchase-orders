@@ -5,9 +5,10 @@ import type { ReactNode } from 'react'
 import { preflightFileError } from '@/modules/purchase-orders/lib/bill-file-kinds'
 import { billTotals, firstInvoiceCharges, highestTaxRate } from '@/modules/purchase-orders/lib/billing'
 import { withUnit } from '@/modules/purchase-orders/lib/money'
+import { matchPartInvoice } from '@/modules/purchase-orders/lib/part-invoice'
 import type { PoPaperworkStep } from '@/modules/purchase-orders/lib/next-step'
 import type { PoBillableLine, PoOrder } from '@/modules/purchase-orders/lib/types'
-import { Field, input, localToday, Money, muted, table, td, tdRight, th, thRight } from '../ui'
+import { Field, input, linkButton, localToday, Money, muted, table, td, tdRight, th, thRight } from '../ui'
 import type { SupplierDocuments } from './shared'
 import { BankDetailsCheck } from './BankDetailsCheck'
 
@@ -498,6 +499,9 @@ function InvoiceModal({
   const [statedTotal, setStatedTotal] = useState('')
   const [carriage, setCarriage] = useState('0')
   const [surcharge, setSurcharge] = useState('0')
+  // What the order's first invoice carries (lib/billing.ts firstInvoiceCharges),
+  // kept apart from the boxes so a part-invoice match can put them back.
+  const [orderCharges, setOrderCharges] = useState({ carriageAmount: '0', surchargeAmount: '0' })
   const [reading, setReading] = useState<string | null>(null)
   const [confirm, setConfirm] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -554,6 +558,7 @@ function InvoiceModal({
         )
         setCarriage(charges.carriageAmount)
         setSurcharge(charges.surchargeAmount)
+        setOrderCharges(charges)
       })
       .catch(() => {
         if (!live) return
@@ -619,6 +624,41 @@ function InvoiceModal({
       }),
     [live, carriage, carriageRate, surcharge],
   )
+
+  // A part invoice: their total is not everything still owed, but exactly one
+  // set of whole units off the lines comes to it at the order's prices
+  // (lib/part-invoice.ts, the same rule an invoice from their email is filed
+  // by). Offered, never applied behind anybody's back - the boxes are theirs.
+  const partFit = useMemo(() => {
+    if (!lines || lines.length === 0 || !statedTotal.trim() || !Number.isFinite(Number(statedTotal))) return null
+    if (Math.abs(Number(totals.total) - Math.abs(Number(statedTotal))) < 0.025) return null
+    const match = matchPartInvoice(
+      lines.map((line) => ({
+        orderLineId: line.orderLineId,
+        left: line.stillOwed,
+        unitCost: line.unitCost || '0',
+        taxRatePercent: line.taxRatePercent || '0',
+      })),
+      statedTotal,
+      orderCharges,
+    )
+    if (match.kind === 'ambiguous') return { kind: 'ambiguous' as const }
+    if (match.kind !== 'match') return null
+    const qtys = new Map(match.ticks.map((tick) => [tick.lineId, tick.qty]))
+    const covered = lines
+      .filter((line) => qtys.has(line.orderLineId))
+      .map((line) => `${qtys.get(line.orderLineId)} x ${line.description}`)
+    return { kind: 'match' as const, qtys, withCharges: match.withCharges, covered }
+  }, [lines, statedTotal, totals.total, orderCharges])
+
+  function applyPartFit() {
+    if (partFit?.kind !== 'match') return
+    setLines((current) =>
+      (current ?? []).map((line) => ({ ...line, qty: partFit.qtys.get(line.orderLineId) ?? '0' })),
+    )
+    setCarriage(partFit.withCharges ? orderCharges.carriageAmount : '0')
+    setSurcharge(partFit.withCharges ? orderCharges.surchargeAmount : '0')
+  }
 
   const blocked =
     lines === null
@@ -720,8 +760,9 @@ function InvoiceModal({
       intro={
         <>
           Everything still to be invoiced on {order.number}, at the prices it was ordered at. Change what their invoice
-          says differently - it is checked against the order the moment it is saved. For anything that is not on the
-          order, <a href={fullFormHref}>use the full bill form</a>.
+          says differently - it is checked against the order the moment it is saved. A part invoice? Put 0 against
+          what is not on it, and that stays to be invoiced next time. For anything that is not on the order,{' '}
+          <a href={fullFormHref}>use the full bill form</a>.
         </>
       }
       error={error}
@@ -791,6 +832,23 @@ function InvoiceModal({
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {partFit?.kind === 'match' && (
+        <div style={muted} role="status">
+          Their total comes to {partFit.covered.join('; ')} at the order&apos;s prices - a part invoice, by the look of
+          it.{' '}
+          <button type="button" style={linkButton} onClick={applyPartFit} disabled={busy}>
+            Invoice just those
+          </button>
+          , and the rest stays to be invoiced.
+        </div>
+      )}
+      {partFit?.kind === 'ambiguous' && (
+        <div style={muted} role="status">
+          Their total is not everything still owed, and more than one set of lines comes to it. Put the quantities their
+          invoice shows against each line.
         </div>
       )}
 
