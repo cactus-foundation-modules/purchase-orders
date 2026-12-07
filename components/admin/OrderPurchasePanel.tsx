@@ -30,6 +30,14 @@ import { RaisePurchaseOrders } from './RaisePurchaseOrders'
 // through, and totalled by the same `orderTotals` the draft will be written
 // with, so what somebody reads here is what they get when they press it.
 
+/** "9 Dec 2026". A local copy rather than the admin `formatDay`, which lives in
+ *  a client module and so cannot be called from this server panel. */
+function formatDueDate(value: string): string {
+  const date = new Date(`${value}T00:00:00.000Z`)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+}
+
 export async function OrderPurchasePanel({
   orderId,
   orderNumber,
@@ -163,8 +171,9 @@ export async function OrderPurchasePanel({
                   const priced = group.lines.filter((line) => line.costSource === 'CATALOGUE')
                   const dropped = group.lines.filter((line) => line.discontinued)
                   return (
-                    <li key={group.supplierId}>
-                      {group.supplierName} - {group.lines.length}{' '}
+                    <li key={group.key}>
+                      {group.supplierName}
+                      {group.dueDate && ` (due ${formatDueDate(group.dueDate)})`} - {group.lines.length}{' '}
                       {group.lines.length === 1 ? 'line' : 'lines'}, {formatMoney(totals.total, group.currency)}
                       {priced.length > 0 && (
                         <span style={{ color: 'var(--color-text-secondary)' }}>

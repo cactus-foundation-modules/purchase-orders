@@ -181,7 +181,11 @@ async function raiseOneOrder(
     // This supplier's sale surcharge, already worked out over the group's own
     // sale-coded lines and capped at their threshold - see `surchargeFor`.
     surchargeAmount: group.surchargeAmount,
-    requiredByDate: null,
+    // Set only where the plan was split by delivery date: then every line on
+    // this order was promised for the same day, and that day is what the
+    // supplier needs to read at the top of the sheet. Unsplit, the lines can
+    // disagree, and one date on the header would be wrong for some of them.
+    requiredByDate: group.dueDate,
     expectedDate: null,
     paymentTerms: null,
     deliveryTerms: null,

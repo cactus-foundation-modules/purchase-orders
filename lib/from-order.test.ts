@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   CLOSED_SHOP_ORDER_STATUSES,
   carriageFor,
+  dueDateFor,
   expandKitItems,
   livePos,
   netTotalFor,
@@ -533,5 +534,63 @@ describe('kits', () => {
     expect(serviceCostShare(null, 2)).toBeNull()
     expect(serviceCostShare('24.0000', null)).toBeNull()
     expect(serviceCostShare('10.0000', 3)).toBe('3.3333')
+  })
+})
+
+describe('splitting one supplier by delivery date', () => {
+  const dated = (targetDate: string | null, amount = 39) => ({
+    data: { ashDelivery: { tierText: 'Flat-Pack', targetDate } },
+    charges: [{ label: 'Delivery', amount }],
+  })
+  const mixed = order({
+    items: [
+      item({ itemId: 'chair', productId: 'p-chair', lineMeta: dated('2026-12-15', 20) }),
+      item({ itemId: 'desk', productId: 'p-desk', lineMeta: dated('2026-12-09', 30) }),
+      item({ itemId: 'pedestal', productId: 'p-ped', lineMeta: dated('2026-12-15', 10) }),
+      item({ itemId: 'loose', productId: 'p-loose', lineMeta: null }),
+    ],
+  })
+
+  it('reads only a real calendar date off the delivery snapshot', () => {
+    expect(dueDateFor(dated('2026-12-09'))).toBe('2026-12-09')
+    expect(dueDateFor(dated('soon'))).toBeNull()
+    expect(dueDateFor(dated('2026-13-45'))).toBeNull()
+    expect(dueDateFor(dated(null))).toBeNull()
+    expect(dueDateFor(null)).toBeNull()
+  })
+
+  it('keeps one order per supplier when the setting is off, with no date on it', () => {
+    const plan = planFromOrder(mixed, [supplier()])
+    expect(plan.groups).toHaveLength(1)
+    expect(plan.groups[0]!.dueDate).toBeNull()
+    expect(plan.groups[0]!.key).toBe('sup-dynamic')
+    expect(plan.groups[0]!.lines).toHaveLength(4)
+  })
+
+  it('makes one order per date when it is on, soonest first and undated last', () => {
+    const plan = planFromOrder(mixed, [supplier()], new Map(), { splitByDueDate: true })
+    expect(plan.groups.map((g) => g.dueDate)).toEqual(['2026-12-09', '2026-12-15', null])
+    expect(plan.groups.map((g) => g.lines.map((l) => l.itemId))).toEqual([['desk'], ['chair', 'pedestal'], ['loose']])
+    expect(new Set(plan.groups.map((g) => g.key)).size).toBe(3)
+    // Carriage follows the lines onto their own order rather than staying in one lump.
+    expect(plan.groups.map((g) => g.carriageAmount)).toEqual(['30.00', '30.00', '0.00'])
+  })
+
+  it('still keeps different suppliers apart on the same date', () => {
+    const plan = planFromOrder(
+      order({
+        items: [
+          item({ itemId: 'a', lineMeta: dated('2026-12-09') }),
+          item({ itemId: 'b', productId: 'p-b', supplierName: 'Zenith Chairs', lineMeta: dated('2026-12-09') }),
+        ],
+      }),
+      [supplier(), supplier({ id: 'sup-zenith', name: 'Zenith Chairs', nameKey: 'zenith chairs' })],
+      new Map(),
+      { splitByDueDate: true },
+    )
+    expect(plan.groups.map((g) => [g.supplierName, g.dueDate])).toEqual([
+      ['Dynamic Office Solutions', '2026-12-09'],
+      ['Zenith Chairs', '2026-12-09'],
+    ])
   })
 })

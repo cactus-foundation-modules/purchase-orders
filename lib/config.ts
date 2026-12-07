@@ -136,6 +136,21 @@ export const PoConfigSchema = z.object({
   // later without somebody saying so out loud.
   autoDraftFromPaidOrders: z.boolean().default(false),
 
+  // Whether one supplier's lines on a customer order are split into one
+  // purchase order per delivery date, rather than all going on one.
+  //
+  // The date is the one the delivery service promised the customer at checkout
+  // (`line_meta.data.ashDelivery.targetDate`). A desk due on the 9th and a chair
+  // due on the 15th from the same supplier are two deliveries, and a supplier
+  // reading one sheet has no way to tell which line is wanted when. With this
+  // on, each date gets its own draft with that date as its "wanted by".
+  //
+  // OFF by default: one draft per supplier is how every install has always
+  // behaved, and two sheets where there used to be one is a change somebody
+  // should choose. Applies to orders raised from now on; nothing already
+  // raised is touched.
+  splitFromOrderByDueDate: z.boolean().default(false),
+
   // Whether a customer order finishing closes off the supplier's side of it.
   //
   // OFF by default, and this is the setting that APPROVES MONEY, so it is the

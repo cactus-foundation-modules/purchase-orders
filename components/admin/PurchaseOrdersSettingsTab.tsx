@@ -389,7 +389,17 @@ export function PurchaseOrdersSettingsTab({ hostedSettingsSlots }: ModuleSetting
             onChange={(e) => set('autoDraftFromPaidOrders', e.target.checked)}
           />
           Draft the purchase orders as soon as a customer pays
-          <InfoTip>{capabilities?.hasCatalogue ? 'Off, you press Raise on the customer order when you are ready. On, the drafts are typed for you the moment the money lands - one per supplier, going straight to the customer\u2019s address. Nothing is approved and nothing is sent: a supplier still hears from you only when you send it. If something on the order could not be matched to a supplier you are emailed about that one, and only about that one. Switching this on picks up orders paid in the last week; anything older is left alone.' : 'There is no shop on this site, so there are no customer orders to buy for. Install the Shop module and this switches on.'}</InfoTip>
+          <InfoTip>{capabilities?.hasCatalogue ? 'Off, you press Raise on the customer order when you are ready. On, the drafts are typed for you the moment the money lands - one per supplier (or per supplier and delivery date, with the setting below), going straight to the customer\u2019s address. Nothing is approved and nothing is sent: a supplier still hears from you only when you send it. If something on the order could not be matched to a supplier you are emailed about that one, and only about that one. Switching this on picks up orders paid in the last week; anything older is left alone.' : 'There is no shop on this site, so there are no customer orders to buy for. Install the Shop module and this switches on.'}</InfoTip>
+        </label>
+        <label className="settings-check">
+          <input
+            type="checkbox"
+            checked={config.splitFromOrderByDueDate}
+            disabled={!capabilities?.hasCatalogue}
+            onChange={(e) => set('splitFromOrderByDueDate', e.target.checked)}
+          />
+          One purchase order per delivery date
+          <InfoTip>{capabilities?.hasCatalogue ? 'Off, everything a customer bought from one supplier goes on one purchase order. On, it is split by the date each item was promised to the customer at checkout: a desk due on the 9th and a chair due on the 15th become two orders, each with its own "wanted by" date at the top, so the supplier can see which is which. Delivery and any sale surcharge are then worked out per order. Items with no promised date share an order of their own. This applies to orders raised from now on, whether you press Raise or they are drafted for you; anything already raised is left as it is.' : 'There is no shop on this site, so there are no customer orders to buy for. Install the Shop module and this switches on.'}</InfoTip>
         </label>
         <label className="settings-check">
           <input

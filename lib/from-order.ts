@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/db/prisma'
 import { getCapabilities } from './capabilities'
 import { catalogueNameKey, catalogueSkuKey } from './catalogue-import'
+import { getPoConfigCached } from './config'
 import { catalogueCostsBySupplier, costKey } from './catalogues'
 import { reorderNameKey, reorderTaxRate, type ReorderSupplierFacts } from './reordering'
 import { fromPence, lineAmounts, scaled } from './totals'
@@ -475,6 +476,21 @@ export function serviceNameFor(lineMeta: Record<string, unknown> | null): string
 }
 
 /**
+ * The day the delivery service promised this line to the customer, as
+ * YYYY-MM-DD, or null where the line carries no such promise.
+ *
+ * The same snapshot `serviceNameFor` reads, for the same reason: it is the
+ * immutable record of what was bought. Only a well-formed calendar date is
+ * returned, so two lines can only ever be told apart by a real date and never by
+ * a stray string.
+ */
+export function dueDateFor(lineMeta: Record<string, unknown> | null): string | null {
+  const targetDate = textOrNull(bag(bag(lineMeta?.data)?.ashDelivery)?.targetDate)?.trim()
+  if (!targetDate || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) return null
+  return formatServiceDate(targetDate) ? targetDate : null
+}
+
+/**
  * A kit part's share of the customer line's delivery cost, per unit of that part.
  * No divisor is the ordinary case and changes nothing; null means this part
  * carries none (another part of the same kit has it).
@@ -637,8 +653,16 @@ export type FromOrderLine = {
 }
 
 export type FromOrderGroup = {
+  /** Unique within one plan: the supplier, plus the due date where the plan
+   *  was split by date. What a list on screen keys its rows by. */
+  key: string
   supplierId: string
   supplierName: string
+  /** The delivery date every line in this group was promised for, YYYY-MM-DD.
+   *  Only ever set when the plan was split by due date (see
+   *  `FromOrderOptions.splitByDueDate`); null otherwise, and null on the
+   *  group holding a split supplier's lines that carry no date at all. */
+  dueDate: string | null
   currency: string
   taxRatePercent: string
   lines: FromOrderLine[]
@@ -665,6 +689,13 @@ export type FromOrderPlan = {
   shipTo: PoShipTo
 }
 
+export type FromOrderOptions = {
+  /** One draft per supplier PER DELIVERY DATE, rather than one per supplier.
+   *  The site's `splitFromOrderByDueDate` setting. Off by default, which is
+   *  exactly the grouping this always had. */
+  splitByDueDate?: boolean
+}
+
 /**
  * One customer order, worked out into one draft purchase order per supplier.
  *
@@ -688,11 +719,18 @@ export type FromOrderPlan = {
  * Nothing is ever dropped in silence: a line with no supplier, no product or no
  * matching supplier record comes back in `skipped` with a sentence a person can
  * act on.
+ *
+ * With `splitByDueDate`, one supplier's lines are further split by the date
+ * their delivery was promised for (`dueDateFor`), so each delivery is its own
+ * order. Carriage and any sale surcharge are then worked out per order, which
+ * is what the supplier will see on each sheet. Lines with no date share one
+ * order of their own.
  */
 export function planFromOrder(
   order: ShopOrderFacts,
   suppliers: ReorderSupplierFacts[],
   catalogueCosts: Map<string, PoCatalogueCost> = new Map(),
+  options: FromOrderOptions = {},
 ): FromOrderPlan {
   const byNameKey = new Map(suppliers.map((s) => [s.nameKey, s]))
   const byId = new Map(suppliers.map((s) => [s.id, s]))
@@ -749,9 +787,13 @@ export function planFromOrder(
       continue
     }
 
-    const group = groups.get(supplier.id) ?? {
+    const dueDate = options.splitByDueDate ? dueDateFor(item.lineMeta) : null
+    const key = options.splitByDueDate ? `${supplier.id}::${dueDate ?? ''}` : supplier.id
+    const group = groups.get(key) ?? {
+      key,
       supplierId: supplier.id,
       supplierName: supplier.name,
+      dueDate,
       currency: supplier.currency,
       taxRatePercent: reorderTaxRate(supplier),
       lines: [],
@@ -779,7 +821,7 @@ export function planFromOrder(
       onSale: item.saleSku != null,
       category: listed?.category ?? null,
     })
-    groups.set(supplier.id, group)
+    groups.set(key, group)
   }
 
   for (const group of groups.values()) {
@@ -794,7 +836,12 @@ export function planFromOrder(
   }
 
   return {
-    groups: [...groups.values()].sort((a, b) => a.supplierName.localeCompare(b.supplierName)),
+    // Supplier first, then soonest delivery first, with an undated group last.
+    groups: [...groups.values()].sort(
+      (a, b) =>
+        a.supplierName.localeCompare(b.supplierName) ||
+        (a.dueDate ?? '9999-12-31').localeCompare(b.dueDate ?? '9999-12-31'),
+    ),
     skipped,
     shipTo: shipToFromShopOrder(order),
   }
@@ -923,5 +970,6 @@ export function supplierIdsForOrder(order: ShopOrderFacts, suppliers: ReorderSup
 export async function planFromShopOrder(order: ShopOrderFacts): Promise<FromOrderPlan> {
   const suppliers = await readSuppliersForOrder()
   const costs = await catalogueCostsBySupplier(supplierIdsForOrder(order, suppliers))
-  return planFromOrder(order, suppliers, costs)
+  const config = await getPoConfigCached()
+  return planFromOrder(order, suppliers, costs, { splitByDueDate: config.splitFromOrderByDueDate })
 }
