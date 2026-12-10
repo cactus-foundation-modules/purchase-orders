@@ -48,7 +48,11 @@ export const TRANSITIONS: Record<PoTransition, Rule> = {
     needs: 'canCreate',
     label: 'Closed',
   },
-  // Out of PENDING_CLOSE as well as out of CLOSED. An order that went pending
+  // Out of PENDING_CLOSE as well as out of CLOSED. `to` here is only the
+  // usual landing: the route puts the order where its deliveries say it is
+  // (`reopenStatus`), because an order nothing was ever booked in against - a
+  // drop-ship, say - is not "everything has turned up" just because it was
+  // closed once. An order that went pending
   // because a supplier said they had invoiced it all, and then turns out not to
   // have been, needs a way back to being an ordinary received order - and
   // voiding their invoice is not it: the order would sit pending with nothing
@@ -82,6 +86,27 @@ export const TRANSITION_ACTIONS: Record<PoTransition, string> = {
   close: 'Close the order',
   reopen: 'Reopen',
   cancel: 'Cancel the order',
+}
+
+/**
+ * Where a reopened order goes: wherever its deliveries say it is.
+ *
+ * Everything booked in is Received; some of it, Part received; nothing at all
+ * (a drop-shipped order, whose goods go straight to the customer and are never
+ * booked in here) goes back to Acknowledged, or Sent if the supplier never
+ * confirmed it. Always Received used to tell an order still waiting on sixteen
+ * chairs that everything had turned up.
+ */
+export function reopenStatus(
+  lines: ReadonlyArray<{ qty: string; qtyCancelled: string; qtyReceived: string }>,
+  acknowledgedAt: string | null,
+): PoStatus {
+  const live = lines.filter((line) => Number(line.qty) - Number(line.qtyCancelled) > 1e-9)
+  if (live.length === 0) return 'RECEIVED'
+  const left = (line: (typeof live)[number]) => Number(line.qty) - Number(line.qtyCancelled) - Number(line.qtyReceived)
+  if (live.every((line) => left(line) <= 1e-9)) return 'RECEIVED'
+  if (live.some((line) => Number(line.qtyReceived) > 1e-9)) return 'PART_RECEIVED'
+  return acknowledgedAt ? 'ACKNOWLEDGED' : 'SENT'
 }
 
 export type TransitionCheck = { ok: true; to: PoStatus; label: string } | { ok: false; reason: string }

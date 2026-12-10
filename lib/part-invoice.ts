@@ -43,9 +43,12 @@ export type PartInvoiceMatch =
  *  who rounds VAT line by line where we round once lands a penny or two out. */
 const PENNIES = 2
 
-/** The most combinations worth trying. An order with this many ways to split
- *  it is not one a guess should be made about. */
+/** The most combinations worth trying unit by unit. An order with this many
+ *  ways to split it is not one a guess should be made about. */
 const MAX_COMBINATIONS = 4096
+
+/** The most lines worth trying whole: 2^16 sets, each a handful of sums. */
+const MAX_WHOLE_LINES = 16
 
 function choicesFor(left: number): number[] {
   if (!(left > 0)) return [0]
@@ -57,8 +60,67 @@ function choicesFor(left: number): number[] {
   return choices
 }
 
+/** All of a line or none of it. */
+function wholeChoicesFor(left: number): number[] {
+  return left > 0 ? [0, Number(left.toFixed(3))] : [0]
+}
+
+type Search = { found: number[][] } | { tooMany: true }
+
+/**
+ * Every way of picking from `choices` (one entry per open line) whose bill
+ * comes to the target, stopping as soon as there are two - two is already
+ * "a person's call", and a third tells nobody anything more.
+ */
+function search(
+  open: ReadonlyArray<PartInvoiceLine>,
+  choices: number[][],
+  target: number,
+  charges: { carriageAmount: string; surchargeAmount: string },
+): number[][] {
+  const found: number[][] = []
+  const picked = new Array<number>(open.length).fill(0)
+
+  const walk = (index: number) => {
+    if (found.length > 1) return
+    if (index === open.length) {
+      const chosen = open
+        .map((line, i) => ({ line, qty: picked[i] ?? 0 }))
+        .filter((entry) => entry.qty > 0)
+        .map((entry) => ({ qty: entry.qty, unitCost: entry.line.unitCost, taxRatePercent: entry.line.taxRatePercent }))
+      if (chosen.length === 0) return
+      const totals = billTotals({
+        lines: chosen,
+        carriageAmount: charges.carriageAmount,
+        carriageTaxRatePercent: highestTaxRate(chosen),
+        surchargeAmount: charges.surchargeAmount,
+      })
+      if (Math.abs(scaled(totals.total, 2) - target) <= PENNIES) found.push([...picked])
+      return
+    }
+    for (const qty of choices[index] ?? [0]) {
+      picked[index] = qty
+      walk(index + 1)
+    }
+  }
+  walk(0)
+  return found
+}
+
+function combinationsOf(choices: number[][]): number {
+  return choices.reduce((product, c) => product * c.length, 1)
+}
+
 /**
  * The one set of lines their total describes, or why there is not one.
+ *
+ * Tried in two passes. First WHOLE lines - every line either all of what is
+ * left on it or none of it - because that is how suppliers part-invoice: what
+ * shipped, line by line. That pass is small (two choices a line) so it copes
+ * with an order of sixteen chairs and sixteen pedestals, where trying every
+ * unit of every line runs to tens of thousands of sets and used to give up.
+ * Only when no whole-line set fits is it tried unit by unit, and only on an
+ * order small enough for that to be sensible.
  *
  * `charges` are the order's carriage and surcharge as lib/billing.ts
  * firstInvoiceCharges hands them out: on the first invoice and no other. A
@@ -77,51 +139,47 @@ export function matchPartInvoice(
   const open = lines.filter((line) => line.left > 0)
   if (open.length === 0 || target === 0) return { kind: 'none' }
 
-  const choices = open.map((line) => choicesFor(line.left))
-  const combinations = choices.reduce((product, c) => product * c.length, 1)
-  if (combinations > MAX_COMBINATIONS) return { kind: 'too-many' }
-
   const hasCharges = scaled(charges.carriageAmount, 2) !== 0 || scaled(charges.surchargeAmount, 2) !== 0
-  const variants: boolean[] = hasCharges ? [true, false] : [false]
+  const variants = (hasCharges ? [true, false] : [false]).map((withCharges) => ({
+    withCharges,
+    charges: withCharges ? charges : { carriageAmount: '0', surchargeAmount: '0' },
+  }))
 
-  for (const withCharges of variants) {
-    const found: number[][] = []
-    const picked = new Array<number>(open.length).fill(0)
+  const answer = (only: number[], withCharges: boolean): PartInvoiceMatch => ({
+    kind: 'match',
+    ticks: open
+      .map((line, i) => ({ lineId: line.orderLineId, qty: String(only[i] ?? 0) }))
+      .filter((tick) => Number(tick.qty) > 0),
+    withCharges,
+  })
 
-    const walk = (index: number) => {
-      if (found.length > 1) return
-      if (index === open.length) {
-        const chosen = open
-          .map((line, i) => ({ line, qty: picked[i] ?? 0 }))
-          .filter((entry) => entry.qty > 0)
-          .map((entry) => ({ qty: entry.qty, unitCost: entry.line.unitCost, taxRatePercent: entry.line.taxRatePercent }))
-        if (chosen.length === 0) return
-        const totals = billTotals({
-          lines: chosen,
-          carriageAmount: withCharges ? charges.carriageAmount : '0',
-          carriageTaxRatePercent: highestTaxRate(chosen),
-          surchargeAmount: withCharges ? charges.surchargeAmount : '0',
-        })
-        if (Math.abs(scaled(totals.total, 2) - target) <= PENNIES) found.push([...picked])
-        return
-      }
-      for (const qty of choices[index] ?? [0]) {
-        picked[index] = qty
-        walk(index + 1)
-      }
+  // Each pass in turn, whole lines first: the first that finds exactly one set
+  // is the answer, the first that finds two is a person's call.
+  const whole = open.map((line) => wholeChoicesFor(line.left))
+  const units = open.map((line) => choicesFor(line.left))
+  const passes: Array<{ withCharges: boolean; run: () => Search }> = [
+    ...(open.length <= MAX_WHOLE_LINES
+      ? variants.map((v) => ({ withCharges: v.withCharges, run: (): Search => ({ found: search(open, whole, target, v.charges) }) }))
+      : []),
+    ...variants.map((v) => ({
+      withCharges: v.withCharges,
+      run: (): Search =>
+        combinationsOf(units) > MAX_COMBINATIONS ? { tooMany: true } : { found: search(open, units, target, v.charges) },
+    })),
+  ]
+
+  let tooMany = false
+  for (const pass of passes) {
+    const result = pass.run()
+    if ('tooMany' in result) {
+      tooMany = true
+      continue
     }
-    walk(0)
-
-    if (found.length > 1) return { kind: 'ambiguous' }
-    const only = found[0]
-    if (found.length === 1 && only) {
-      const ticks = open
-        .map((line, i) => ({ lineId: line.orderLineId, qty: String(only[i] ?? 0) }))
-        .filter((tick) => Number(tick.qty) > 0)
-      return { kind: 'match', ticks, withCharges }
-    }
+    if (result.found.length > 1) return { kind: 'ambiguous' }
+    const only = result.found[0]
+    if (only) return answer(only, pass.withCharges)
   }
-  return { kind: 'none' }
+  return tooMany ? { kind: 'too-many' } : { kind: 'none' }
 }
 
 /** The one line on the bill and the order's history saying a part invoice was
@@ -130,13 +188,40 @@ export function partInvoiceNote(
   orderNumber: string,
   lines: ReadonlyArray<{ orderLineId: string; description: string }>,
   ticks: ReadonlyArray<PartInvoiceTick>,
+  /** 'matched' when their total gave the lines away, 'ticked' when a person said. */
+  how: 'matched' | 'ticked' = 'matched',
 ): string {
   const names = new Map(lines.map((line) => [line.orderLineId, line.description]))
   const covered = ticks.map((tick) => `${tick.qty} x ${names.get(tick.lineId) ?? 'a line'}`).join('; ')
+  const said = how === 'ticked' ? `it was filed as covering ${covered}` : `their total comes to ${covered} at the order's prices`
   return (
-    `A part invoice: their total comes to ${covered} at the order's prices, so that is what this bill holds. ` +
+    `A part invoice: ${said}, so that is what this bill holds. ` +
     `The rest of ${orderNumber} stays to be invoiced, for their next invoice.`
   )
+}
+
+/** Lines a person ticked against an invoice, and whether the order's carriage
+ *  and surcharge go on it. */
+export type ChosenLines = { ticks: PartInvoiceTick[]; withCharges: boolean }
+
+/** Whether these ticks are every line still to invoice, in full. */
+export function coversEverythingLeft(
+  ticks: ReadonlyArray<PartInvoiceTick>,
+  everythingLeft: ReadonlyArray<PartInvoiceTick>,
+): boolean {
+  const ticked = new Map(ticks.filter((tick) => Number(tick.qty) > 0).map((tick) => [tick.lineId, Number(tick.qty)]))
+  if (ticked.size !== everythingLeft.length) return false
+  return everythingLeft.every((left) => Math.abs((ticked.get(left.lineId) ?? 0) - Number(left.qty)) < 1e-9)
+}
+
+/**
+ * Whether their total is short of ours by more than a supplier's rounding -
+ * which on an invoice is nearly always a part invoice. An unreadable total is
+ * not "below" anything.
+ */
+export function statedBelow(stated: string | null | undefined, ours: string): boolean {
+  if (stated === null || stated === undefined || stated.trim() === '' || !Number.isFinite(Number(stated))) return false
+  return Math.abs(scaled(stated, 2)) < Math.abs(scaled(ours, 2)) - PENNIES
 }
 
 /** What to add to "a part invoice or an extra charge?" when the lines could

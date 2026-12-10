@@ -508,7 +508,17 @@ export type OrderFilters = {
   offset?: number
 }
 
-/** Everything that has not finished: the default view of a purchasing screen. */
+/**
+ * Everything that has not finished: the default view of a purchasing screen.
+ *
+ * RECEIVED is in it. An order that has arrived but is not yet fully invoiced
+ * (a supplier who part-invoices, or one somebody reopened because an invoice is
+ * still to come) is waiting on the supplier as much as one that has not been
+ * delivered - and leaving it out hid exactly the orders somebody reopened to
+ * keep an eye on. PENDING_CLOSE is not: everything on it is delivered and
+ * invoiced, it waits only for a person, and it has its own filter (with a
+ * button to close the lot).
+ */
 const OPEN_STATUSES: PoStatus[] = [
   'DRAFT',
   'AWAITING_APPROVAL',
@@ -516,6 +526,7 @@ const OPEN_STATUSES: PoStatus[] = [
   'SENT',
   'ACKNOWLEDGED',
   'PART_RECEIVED',
+  'RECEIVED',
   'ON_HOLD',
 ]
 
@@ -888,6 +899,10 @@ export type StatusPatch = {
   acknowledgedNote?: string | null
   cancelReason?: string | null
   closeReason?: string | null
+  /** Reopening a closed or pending-close order: the closure is cleared and the
+   *  status it lands on (see `reopenStatus`) is not stamped afresh - an order
+   *  reopened back to Acknowledged was not acknowledged again today. */
+  reopening?: boolean
 }
 
 /** The single write behind every lifecycle transition. Callers log the audit line. */
@@ -933,7 +948,7 @@ export async function setOrderStatus(
       )
     }
   }
-  if (to === 'ACKNOWLEDGED') {
+  if (to === 'ACKNOWLEDGED' && !patch.reopening) {
     sets.push(
       Prisma.sql`"acknowledged_at" = now()`,
       Prisma.sql`"acknowledged_note" = ${patch.acknowledgedNote ?? null}`,
@@ -947,7 +962,9 @@ export async function setOrderStatus(
   }
   // Reopening has to clear the closure, or a reopened order still reads as
   // closed on every report that looks at closed_at rather than at status.
-  if (to === 'RECEIVED') sets.push(Prisma.sql`"closed_at" = NULL`, Prisma.sql`"close_reason" = NULL`)
+  if (to === 'RECEIVED' || patch.reopening) {
+    sets.push(Prisma.sql`"closed_at" = NULL`, Prisma.sql`"close_reason" = NULL`)
+  }
 
   await prisma.$executeRaw`
     UPDATE "po_orders" SET ${Prisma.join(sets, ', ')} WHERE "id" = ${id}

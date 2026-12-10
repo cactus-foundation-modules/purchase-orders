@@ -5,7 +5,7 @@ import { errorResponse } from '@/lib/utils'
 import { getPoAccess } from '@/modules/purchase-orders/lib/permissions'
 import { getOrder, getSupplier, setOrderStatus } from '@/modules/purchase-orders/lib/db'
 import { notifyPurchaseOrderSent, shopSourceOf } from '@/modules/purchase-orders/lib/sent-hooks'
-import { canSend, checkTransition, closeBlockedReason, sendingApproves, TRANSITIONS } from '@/modules/purchase-orders/lib/lifecycle'
+import { canSend, checkTransition, closeBlockedReason, reopenStatus, sendingApproves, TRANSITIONS } from '@/modules/purchase-orders/lib/lifecycle'
 import { unsettledBillCount } from '@/modules/purchase-orders/lib/bills'
 import { sendOrderCancelled, supplierRecipients } from '@/modules/purchase-orders/lib/email'
 import type { PoTransition } from '@/modules/purchase-orders/lib/lifecycle'
@@ -71,10 +71,13 @@ export async function POST(request: NextRequest, { params }: Params) {
   // through emailing an order that is being cancelled.
   if ((await holdAutoSend(order, personName(user))) === 'busy') return errorResponse(BEING_SENT_AUTOMATICALLY, 409)
 
+  const to = transition === 'reopen' ? reopenStatus(order.lines, order.acknowledgedAt) : check.to
+
   await setOrderStatus(
     id,
-    check.to,
+    to,
     {
+      reopening: transition === 'reopen',
       approvalNote: transition === 'approve' || transition === 'reject' ? (note ?? null) : undefined,
       acknowledgedNote: note ?? null,
       cancelReason: note ?? null,
@@ -90,7 +93,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     await recordAudit('order', id, 'order.approved', { by: 'SENDING', note: 'Approved by sending it to the supplier.' }, user.id)
   }
 
-  await recordAudit('order', id, `order.${transition}`, { from: order.status, to: check.to, note: note ?? null }, user.id)
+  await recordAudit('order', id, `order.${transition}`, { from: order.status, to, note: note ?? null }, user.id)
 
   // Marked sent by hand is as good as emailed for the customer waiting on it:
   // the goods are ordered. The first send only - a later "mark as sent" on an
@@ -111,5 +114,5 @@ export async function POST(request: NextRequest, { params }: Params) {
     if (recipients) await sendOrderCancelled(order.supplierName, order.number, recipients, note ?? null)
   }
 
-  return NextResponse.json({ ok: true, status: check.to, label: check.label })
+  return NextResponse.json({ ok: true, status: to, label: check.label })
 }

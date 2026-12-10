@@ -351,6 +351,17 @@ suite('purchase-orders SQL, against a real Postgres', () => {
 
     // What the close gate counts.
     expect(await mod.bills.unsettledBillCount(orderId)).toBe(1)
+
+    // A bill holding more than their invoice says (a part invoice entered for
+    // every line) keeps the order from closing itself. Their total cleared
+    // above, so nothing to compare; then short by far more than rounding; then
+    // a penny out, which is rounding.
+    expect(await mod.bills.shortBillCount(orderId)).toBe(0)
+    await mod.prisma.prisma.$executeRaw`UPDATE "po_bills" SET "stated_total" = 300.00 WHERE "id" = ${billId}`
+    expect(await mod.bills.shortBillCount(orderId)).toBe(1)
+    await mod.prisma.prisma.$executeRaw`UPDATE "po_bills" SET "stated_total" = 593.39 WHERE "id" = ${billId}`
+    expect(await mod.bills.shortBillCount(orderId)).toBe(0)
+    await mod.prisma.prisma.$executeRaw`UPDATE "po_bills" SET "stated_total" = NULL WHERE "id" = ${billId}`
     await mod.prisma.prisma.$executeRaw`UPDATE "po_bills" SET "status" = 'APPROVED' WHERE "id" = ${billId}`
     expect(await mod.bills.unsettledBillCount(orderId)).toBe(0)
 
@@ -371,6 +382,10 @@ suite('purchase-orders SQL, against a real Postgres', () => {
     // And back out again, which clears the closure stamps.
     await mod.db.setOrderStatus(orderId, 'RECEIVED', {}, null)
     expect((await mod.db.getOrder(orderId))?.status).toBe('RECEIVED')
+
+    // A received order is still open: delivered, but an invoice may be to come.
+    const open = await mod.db.listOrders({ status: 'OPEN' })
+    expect(open.orders.some((o) => o.id === orderId)).toBe(true)
   })
 
   it('accepts the sixth thing a supplier can tell us', async () => {

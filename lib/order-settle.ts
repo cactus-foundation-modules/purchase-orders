@@ -1,5 +1,5 @@
 import { closeOutcome, type CloseOutcome } from './billing'
-import { openReturnCount, orderInvoicedLines, unsettledBillCount } from './bills'
+import { openReturnCount, orderInvoicedLines, shortBillCount, unsettledBillCount } from './bills'
 import { getOrder, setOrderStatus } from './db'
 import { recordAudit } from './audit'
 
@@ -42,14 +42,19 @@ export async function settleOrder(
   const order = await getOrder(orderId)
   if (!order) return null
 
-  const [lines, openReturns, unsettled] = await Promise.all([
+  const [lines, openReturns, unsettled, short] = await Promise.all([
     orderInvoicedLines(orderId),
     openReturnCount(orderId),
     unsettledBillCount(orderId),
+    shortBillCount(orderId),
   ])
 
   const outcome = closeOutcome(order.status, lines, openReturns, unsettled, order.supplierDropships)
   if (!outcome) return null
+  // A bill holding more than their invoice says is a part invoice entered for
+  // the lot, so "every line invoiced" is not to be believed (lib/bills.ts
+  // shortBillCount). It stays open, on Still open, for a person.
+  if (short > 0) return null
 
   // Only CLOSED carries a reason. PENDING_CLOSE is not a closure and must not
   // write close_reason: an order that is later reopened would otherwise read as

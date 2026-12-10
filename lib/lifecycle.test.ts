@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { availableTransitions, canSend, checkTransition, closeBlockedReason, editMode, isAmendable, isFreelyEditable, needsApproval, sendingApproves } from './lifecycle'
+import { availableTransitions, canSend, checkTransition, closeBlockedReason, editMode, isAmendable, isFreelyEditable, needsApproval, reopenStatus, sendingApproves } from './lifecycle'
 import { receiptStatus } from './progress'
 import type { PoAccess } from './permissions'
 
@@ -201,5 +201,25 @@ describe('sending an order nobody formally approved', () => {
     // the threshold.
     expect(canSend('DRAFT', true).ok).toBe(false)
     expect(canSend('DRAFT', false).ok).toBe(true)
+  })
+})
+
+describe('reopenStatus', () => {
+  const line = (qty: string, qtyReceived: string, qtyCancelled = '0') => ({ qty, qtyReceived, qtyCancelled })
+
+  it('puts a drop-shipped order nothing was booked in against back to confirmed', () => {
+    expect(reopenStatus([line('16', '0'), line('2', '0')], '2026-11-20T10:00:00Z')).toBe('ACKNOWLEDGED')
+  })
+
+  it('back to sent when the supplier never confirmed it', () => {
+    expect(reopenStatus([line('16', '0')], null)).toBe('SENT')
+  })
+
+  it('part received when some of it has turned up', () => {
+    expect(reopenStatus([line('16', '16'), line('16', '0')], null)).toBe('PART_RECEIVED')
+  })
+
+  it('received when everything not cancelled has turned up', () => {
+    expect(reopenStatus([line('16', '16'), line('4', '2', '2')], null)).toBe('RECEIVED')
   })
 })

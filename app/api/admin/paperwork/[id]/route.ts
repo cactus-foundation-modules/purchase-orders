@@ -15,6 +15,17 @@ const Body = z.discriminatedUnion('action', [
     orderId: z.string().min(1, 'Pick the purchase order it belongs on.').max(100),
     kind: z.enum(FILEABLE_KINDS),
     ref: z.string().max(120).optional(),
+    // For an invoice: the lines it covers, ticked by the person filing it.
+    // Left out, the lines are everything left, or worked out from their total.
+    lines: z
+      .object({
+        ticks: z
+          .array(z.object({ lineId: z.string().min(1).max(100), qty: z.string().regex(/^\d+(\.\d{1,3})?$/) }))
+          .min(1, 'Tick at least one line it covers.')
+          .max(500),
+        withCharges: z.boolean(),
+      })
+      .optional(),
   }),
   z.object({ action: z.literal('apply-tracking') }),
   z.object({ action: z.literal('not-ours') }),
@@ -44,7 +55,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     if (body.kind === 'invoice' && !access.canBills) {
       return errorResponse('Filing an invoice enters a bill, which needs the bills permission.', 403)
     }
-    const result = await fileManually(id, { orderId: body.orderId, kind: body.kind, ref: body.ref ?? null }, user.id)
+    const result = await fileManually(id, { orderId: body.orderId, kind: body.kind, ref: body.ref ?? null, lines: body.lines ?? null }, user.id)
     if (!result.ok) return errorResponse(result.reason, 409)
     return NextResponse.json({ ok: true, orderNumber: result.orderNumber })
   }

@@ -310,6 +310,27 @@ export async function unsettledBillCount(orderId: string): Promise<number> {
   return Number(rows[0]?.count ?? 0)
 }
 
+/**
+ * How many live bills on this order hold more than the supplier's own invoice
+ * says it is for - by more than a couple of pence of rounding.
+ *
+ * Such a bill is nearly always a part invoice that was entered for every line,
+ * and the lines it holds are what say "fully invoiced". Closing on that closes
+ * an order that still has an invoice to come, so an order with one of these is
+ * never closed off by itself: a person looks at it, and closes it by hand if
+ * the shortfall was a discount after all.
+ */
+export async function shortBillCount(orderId: string): Promise<number> {
+  const rows = await prisma.$queryRaw<{ count: bigint }[]>`
+    SELECT count(*) AS "count" FROM "po_bills"
+     WHERE "order_id" = ${orderId}
+       AND "status" <> 'VOID'
+       AND "stated_total" IS NOT NULL
+       AND abs("stated_total") < abs("total") - 0.02
+  `
+  return Number(rows[0]?.count ?? 0)
+}
+
 /** How many returns on this order are still waiting for their money. */
 export async function openReturnCount(orderId: string): Promise<number> {
   const rows = await prisma.$queryRaw<{ count: bigint }[]>`

@@ -2,7 +2,14 @@ import { prisma } from '@/lib/db/prisma'
 import { recordAudit } from './audit'
 import { anythingToInvoice, leftToInvoice, portalInvoiceLines } from './portal-invoice'
 import { billTotals, dueDateFor, firstInvoiceCharges, highestTaxRate } from './billing'
-import { matchPartInvoice, partInvoiceMiss, partInvoiceNote } from './part-invoice'
+import {
+  coversEverythingLeft,
+  matchPartInvoice,
+  partInvoiceMiss,
+  partInvoiceNote,
+  statedBelow,
+  type ChosenLines,
+} from './part-invoice'
 import {
   DuplicateInvoiceError, createBill, listBillableLines, refreshBillMatch, setBillAttachment,
 } from './bills'
@@ -515,6 +522,7 @@ async function fileOn(
   deps: InboundDeps,
   cache: ByteCache,
   from: InboundOutcome,
+  chosen: ChosenLines | null = null,
 ): Promise<FileResult> {
   const order = await getOrder(orderId)
   if (!order) return { ok: false, reason: 'That purchase order is not here any more.' }
@@ -679,38 +687,63 @@ async function fileOn(
     return { ok: true as const, lines: drafted.lines, totals }
   }
 
-  let bill = draft(everythingLeft, orderCharges)
-  if (!bill.ok) return { ok: false, reason: bill.reason }
-
-  // "Everything left" is only the right bill when their invoice says so. A
-  // supplier who invoices what they have shipped now and the rest when it
-  // turns up sends a PART invoice, and billing everything left on the strength
-  // of it is a bill for the wrong money - and leaves nothing for the second
-  // invoice to go on. So where their total disagrees, the lines it does come to
-  // are worked out (lib/part-invoice.ts) and, when exactly one set fits, the
-  // bill is for those lines alone and the rest stays to be invoiced. When none
-  // fits, or more than one does, it waits for a person; a person filing it from
-  // the Paperwork list gets everything left and the variance on the bill to see.
+  type Drafted = Extract<ReturnType<typeof draft>, { ok: true }>
+  let bill: Drafted
   let partOf: string | null = null
-  const problem = invoiceTotalProblem(row.total, bill.totals.total, order, config.priceVarianceTolerancePercent)
-  if (problem) {
-    const part = matchPartInvoice(
-      billable.map((line) => ({
-        orderLineId: line.orderLineId,
-        left: leftToInvoice(line),
-        unitCost: line.unitCost,
-        taxRatePercent: line.taxRatePercent,
-      })),
-      row.total,
-      orderCharges,
-    )
-    if (part.kind === 'match') {
-      const partBill = draft(part.ticks, part.withCharges ? orderCharges : { carriageAmount: '0', surchargeAmount: '0' })
-      if (!partBill.ok) return { ok: false, reason: partBill.reason }
-      bill = partBill
-      partOf = partInvoiceNote(order.number, billable, part.ticks)
-    } else if (!userId) {
-      return { ok: false, reason: `${problem}${partInvoiceMiss(part)}` }
+
+  if (chosen && userId) {
+    // A person who ticked the lines it covers on the Paperwork list has said
+    // what this bill holds, so that is what it holds. The match still compares
+    // it with the order and with their total, and says so on the bill.
+    const picked = draft(chosen.ticks, chosen.withCharges ? orderCharges : { carriageAmount: '0', surchargeAmount: '0' })
+    if (!picked.ok) return { ok: false, reason: picked.reason }
+    bill = picked
+    if (!coversEverythingLeft(chosen.ticks, everythingLeft)) {
+      partOf = partInvoiceNote(order.number, billable, chosen.ticks, 'ticked')
+    }
+  } else {
+    const all = draft(everythingLeft, orderCharges)
+    if (!all.ok) return { ok: false, reason: all.reason }
+    bill = all
+
+    // "Everything left" is only the right bill when their invoice says so. A
+    // supplier who invoices what they have shipped now and the rest when it
+    // turns up sends a PART invoice, and billing everything left on the
+    // strength of it is a bill for the wrong money - and leaves nothing for
+    // the second invoice to go on. So where their total disagrees, the lines it
+    // does come to are worked out (lib/part-invoice.ts) and, when exactly one
+    // set fits, the bill is for those lines alone and the rest stays to be
+    // invoiced. When none fits, or more than one does, it waits for a person.
+    // A person filing it gets everything left only when their total is MORE
+    // than that (an extra charge, a price rise: the variance on the bill shows
+    // it); a total below it is a part invoice, and they tick its lines.
+    const problem = invoiceTotalProblem(row.total, all.totals.total, order, config.priceVarianceTolerancePercent)
+    if (problem) {
+      const part = matchPartInvoice(
+        billable.map((line) => ({
+          orderLineId: line.orderLineId,
+          left: leftToInvoice(line),
+          unitCost: line.unitCost,
+          taxRatePercent: line.taxRatePercent,
+        })),
+        row.total,
+        orderCharges,
+      )
+      if (part.kind === 'match') {
+        const partBill = draft(part.ticks, part.withCharges ? orderCharges : { carriageAmount: '0', surchargeAmount: '0' })
+        if (!partBill.ok) return { ok: false, reason: partBill.reason }
+        bill = partBill
+        partOf = partInvoiceNote(order.number, billable, part.ticks)
+      } else if (!userId) {
+        return { ok: false, reason: `${problem}${partInvoiceMiss(part)}` }
+      } else if (statedBelow(row.total, all.totals.total)) {
+        return {
+          ok: false,
+          reason:
+            `Their invoice comes to less than everything left to invoice on ${order.number}, so it looks like a part invoice.` +
+            `${partInvoiceMiss(part)} Tick the lines it covers, then file it.`,
+        }
+      }
     }
   }
   const { lines: billLines, totals } = bill
@@ -1133,7 +1166,7 @@ export async function paperworkCount(): Promise<number> {
  */
 export async function fileManually(
   id: string,
-  choice: { orderId: string; kind: FileableKind; ref: string | null },
+  choice: { orderId: string; kind: FileableKind; ref: string | null; lines?: ChosenLines | null },
   userId: string,
   deps: InboundDeps = mediaLibraryDeps,
 ): Promise<{ ok: true; orderNumber: string } | { ok: false; reason: string }> {
@@ -1170,7 +1203,8 @@ export async function fileManually(
     )
     if (!decision.ok) return { ok: false, reason: decision.reason }
 
-    const result = await fileOn(row, decision.kind, order.id, ref, userId, deps, new Map(), 'NEEDS_EYES')
+    const chosen = decision.kind === 'invoice' ? (choice.lines ?? null) : null
+    const result = await fileOn(row, decision.kind, order.id, ref, userId, deps, new Map(), 'NEEDS_EYES', chosen)
     if (!result.ok) return { ok: false, reason: result.reason }
     if (!result.marked) await markFiled(row.id, result.filed, userId, 'NEEDS_EYES')
     return { ok: true, orderNumber: result.orderNumber }

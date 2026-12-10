@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useAdminPath } from '@/components/admin/AdminPathContext'
 import { startingKind } from '@/modules/purchase-orders/lib/inbound-filing'
+import type { ChosenLines } from '@/modules/purchase-orders/lib/part-invoice'
 import { PO_STATUS_LABELS, type PoStatus } from '@/modules/purchase-orders/lib/types'
 import { card, formatDay, input, linkButton, muted } from './ui'
+import { PaperworkInvoiceLines } from './PaperworkInvoiceLines'
 
 // Supplier paperwork from email that is waiting for a person.
 //
@@ -39,6 +41,8 @@ type Item = {
   pageCount: number | null
   kind: string | null
   supplierRef: string | null
+  /** Their total as read off the document, if it was. */
+  total: string | null
   reason: string | null
   supplierNames: string[]
   choices: Choice[]
@@ -184,6 +188,9 @@ function PaperworkRow({
   const [ref, setRef] = useState(item.supplierRef ?? '')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const [lines, setLines] = useState<ChosenLines | null>(null)
+  const pickLines = kind === 'invoice' && orderId !== ''
+  const onLines = useCallback((chosen: ChosenLines | null) => setLines(chosen), [])
 
   async function act(body: Record<string, unknown>, done: string) {
     setBusy(true)
@@ -253,8 +260,13 @@ function PaperworkRow({
               />
               <button
                 className="btn btn-primary btn-sm"
-                disabled={busy || !orderId || !kind}
-                onClick={() => void act({ action: 'file', orderId, kind, ref: ref.trim() || undefined }, 'Filed.')}
+                disabled={busy || !orderId || !kind || (pickLines && (!lines || lines.ticks.length === 0))}
+                onClick={() =>
+                  void act(
+                    { action: 'file', orderId, kind, ref: ref.trim() || undefined, lines: pickLines && lines ? lines : undefined },
+                    'Filed.',
+                  )
+                }
               >
                 File it on this order
               </button>
@@ -271,6 +283,9 @@ function PaperworkRow({
             Ignore it
           </button>
         </div>
+      )}
+      {canFile && fileable && pickLines && (
+        <PaperworkInvoiceLines key={orderId} orderId={orderId} statedTotal={item.total} disabled={busy} onChange={onLines} />
       )}
       {problem && <div style={{ ...muted, color: 'var(--color-danger)', marginTop: '0.375rem' }}>{problem}</div>}
     </li>

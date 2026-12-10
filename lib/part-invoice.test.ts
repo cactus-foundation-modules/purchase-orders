@@ -81,6 +81,29 @@ describe('matchPartInvoice', () => {
     expect(matchPartInvoice(ORDER, 'abc', NO_CHARGES)).toEqual({ kind: 'none' })
   })
 
+  it('finds whole lines on an order too big to try unit by unit', () => {
+    // 1 + 2 desks, 11 cable baskets, 16 chairs, 16 pedestals - 20,808 ways to
+    // split it unit by unit, which used to give up. Their invoice covers
+    // everything but the chairs: 3,860.00 net, 4,632.00 with VAT.
+    const order: PartInvoiceLine[] = [
+      { orderLineId: 'desk4', left: 1, unitCost: '600.0000', taxRatePercent: '20' },
+      { orderLineId: 'desk6', left: 2, unitCost: '850.0000', taxRatePercent: '20' },
+      { orderLineId: 'basket', left: 11, unitCost: '40.0000', taxRatePercent: '20' },
+      { orderLineId: 'chair', left: 16, unitCost: '120.0000', taxRatePercent: '20' },
+      { orderLineId: 'pedestal', left: 16, unitCost: '70.0000', taxRatePercent: '20' },
+    ]
+    expect(matchPartInvoice(order, '4632.00', NO_CHARGES)).toEqual({
+      kind: 'match',
+      ticks: [
+        { lineId: 'desk4', qty: '1' },
+        { lineId: 'desk6', qty: '2' },
+        { lineId: 'basket', qty: '11' },
+        { lineId: 'pedestal', qty: '16' },
+      ],
+      withCharges: false,
+    })
+  })
+
   it('gives up rather than guess on an enormous order', () => {
     const big = Array.from({ length: 12 }, (_, i) => ({ orderLineId: `l${i}`, left: 3, unitCost: '10', taxRatePercent: '20' }))
     expect(matchPartInvoice(big, '12.00', NO_CHARGES)).toEqual({ kind: 'too-many' })
