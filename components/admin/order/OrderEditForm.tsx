@@ -1,6 +1,6 @@
 'use client'
 
-import type { Dispatch, SetStateAction } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { orderTotals } from '@/modules/purchase-orders/lib/totals'
 import type { PoSupplier } from '@/modules/purchase-orders/lib/types'
 import { card, Field, input, Money, muted } from '../ui'
@@ -42,6 +42,71 @@ export function OrderEditForm({ form, setForm, suppliers, totals, hasCatalogue }
       lines: f.lines.length > 1 ? f.lines.filter((l) => l.key !== key) : f.lines,
     }))
   }
+
+  // Hand-built orders are priced the way orders raised off a customer order
+  // are: a code the supplier's list names takes the list price, once, when it
+  // is typed (a cost typed over it afterwards stays), and the surcharge box
+  // follows the supplier's surcharge rates until somebody types in it. Codes
+  // already on the order when it opened are left at the price it was saved at.
+  const [pricedCodes] = useState(() => new Map(form.lines.map((l) => [l.key, l.supplierSku.trim().toUpperCase()])))
+  const [surchargeAuto, setSurchargeAuto] = useState(() => !(Number(form.surchargeAmount) > 0))
+  const requestSeq = useRef(0)
+  const pricingKey = JSON.stringify([
+    form.supplierId,
+    form.carriageAmount,
+    form.lines.map((l) => [l.key, l.supplierSku, l.qty, l.unitCost]),
+  ])
+
+  useEffect(() => {
+    if (!form.supplierId) return
+    const seq = ++requestSeq.current
+    const sent = form.lines.map((l) => ({ key: l.key, code: l.supplierSku, qty: l.qty, unitCost: l.unitCost }))
+    const timer = setTimeout(() => {
+      fetch('/api/m/purchase-orders/admin/catalogue/price', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supplierId: form.supplierId,
+          carriageAmount: form.carriageAmount,
+          lines: sent.map(({ code, qty, unitCost }) => ({ code, qty, unitCost })),
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { lines: Array<{ unitCost: string | null; description: string | null }>; surcharge: string } | null) => {
+          if (!d || seq !== requestSeq.current) return
+          const priced = pricedCodes
+          const updates = new Map<string, { unitCost: string; listedDescription?: string }>()
+          sent.forEach((line, i) => {
+            const code = line.code.trim().toUpperCase()
+            if (code === '' || priced.get(line.key) === code) return
+            const hit = d.lines[i]
+            if (!hit || hit.unitCost == null) return
+            priced.set(line.key, code)
+            updates.set(line.key, { unitCost: hit.unitCost, ...(hit.description ? { listedDescription: hit.description } : {}) })
+          })
+          setForm((f) => {
+            let changed = false
+            const lines = f.lines.map((l) => {
+              const u = updates.get(l.key)
+              if (!u) return l
+              changed = true
+              return {
+                ...l,
+                unitCost: u.unitCost,
+                description: l.description.trim() === '' && u.listedDescription ? u.listedDescription : l.description,
+              }
+            })
+            const surcharge = surchargeAuto && f.surchargeAmount !== d.surcharge ? d.surcharge : null
+            if (!changed && surcharge === null) return f
+            return { ...f, lines, ...(surcharge !== null ? { surchargeAmount: surcharge } : {}) }
+          })
+        })
+        .catch(() => {})
+    }, 400)
+    return () => clearTimeout(timer)
+    // pricingKey stands in for the fields it is built from.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pricingKey, surchargeAuto])
 
   // Shown only where it means something: a rate of 1 between a currency and
   // itself is not a decision anybody needs asking about. An order already
@@ -114,8 +179,23 @@ export function OrderEditForm({ form, setForm, suppliers, totals, hasCatalogue }
             <Field label="Carriage" hint="What the supplier charges you for delivery.">
               <input style={input} inputMode="decimal" value={form.carriageAmount} onChange={(e) => set({ carriageAmount: e.target.value })} />
             </Field>
-            <Field label="Surcharge" hint="A supplier's sale-clearance surcharge, where one applies.">
-              <input style={input} inputMode="decimal" value={form.surchargeAmount} onChange={(e) => set({ surchargeAmount: e.target.value })} />
+            <Field
+              label="Surcharge"
+              hint={
+                surchargeAuto && supplier
+                  ? `Worked out from ${supplier.name}'s surcharge rates. Type over it to set your own.`
+                  : "A supplier's surcharge, where one applies."
+              }
+            >
+              <input
+                style={input}
+                inputMode="decimal"
+                value={form.surchargeAmount}
+                onChange={(e) => {
+                  setSurchargeAuto(false)
+                  set({ surchargeAmount: e.target.value })
+                }}
+              />
             </Field>
           </div>
           <div style={{ flex: '0 1 320px' }}>
