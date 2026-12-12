@@ -1,4 +1,4 @@
-import { catalogueSkuKey, type CatalogueImportItem } from './catalogue-import'
+import { catalogueExactKey, findListedCost, type CatalogueImportItem } from './catalogue-import'
 import { scaled } from './totals'
 import type {
   PoCatalogueChange,
@@ -241,8 +241,7 @@ export function reconcileCatalogue(
     const code = buyingCode(product)
     if (!code) continue
 
-    const key = catalogueSkuKey(code)
-    const cost = costs.get(key)
+    const cost = findListedCost(costs, code)
 
     if (!cost) {
       findings.push({
@@ -258,7 +257,7 @@ export function reconcileCatalogue(
       continue
     }
 
-    used.add(key)
+    used.add(catalogueExactKey(cost.supplierSku))
     matchedCount += 1
 
     if (cost.discontinued) {
@@ -300,6 +299,8 @@ export function reconcileCatalogue(
     productCount: products.length,
     matchedCount,
     findings,
-    unsoldCodeCount: [...costs.keys()].filter((key) => !used.has(key)).length,
+    // Each listed code can be in the map twice (as written, and punctuation-
+    // blind - see catalogueCostsBySupplier); count each listed code once.
+    unsoldCodeCount: [...new Set(costs.values())].filter((c) => !used.has(catalogueExactKey(c.supplierSku))).length,
   }
 }

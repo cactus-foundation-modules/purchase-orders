@@ -22,6 +22,10 @@ const UnitRate = z.string().regex(/^\d{1,8}(\.\d{1,4})?$/, 'A rate looks like 6.
 const SurchargeRateBody = z.object({
   category: z.string().trim().min(1, 'Give this category a name').max(120),
   ratePerUnit: UnitRate,
+  // Defaulted, so a form or script written before 021 still saves - and saves
+  // exactly the rate it always meant: sale-coded lines, under the threshold.
+  allLines: z.boolean().default(false),
+  always: z.boolean().default(false),
 })
 
 /** A trade discount, as the column holds it: NUMERIC(5,2), nought to a hundred.
@@ -145,6 +149,8 @@ export function toSupplierInput(body: SupplierBodyInput): SupplierInput {
       category: r.category.trim(),
       categoryKey: catalogueNameKey(r.category),
       ratePerUnit: r.ratePerUnit,
+      allLines: r.allLines,
+      always: r.always,
     })),
     discountPercent: orNull(body.discountPercent),
     defaultCategoryId: orNull(body.defaultCategoryId),

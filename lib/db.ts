@@ -22,7 +22,7 @@ import type {
 import { getPoConfigCached, type PoAddress } from './config'
 import { autoSendDueAt } from './auto-send'
 import { getCapabilities } from './capabilities'
-import { hasSupplierSkuColumn } from './catalogues'
+import { hasSaleSkuColumn, hasSupplierSkuColumn } from './catalogues'
 import { customerOrdersFor, unsettledBillsFor } from './order-list-facts'
 
 // Everything here is raw SQL. This module owns po_ tables and reads nothing
@@ -183,6 +183,8 @@ function mapSurchargeRate(r: Record<string, unknown>): PoSupplierSurchargeRate {
     category: r.category as string,
     categoryKey: r.category_key as string,
     ratePerUnit: dec(r.rate_per_unit),
+    allLines: r.all_lines === true,
+    always: r.always === true,
   }
 }
 
@@ -194,7 +196,7 @@ async function surchargeRatesFor(supplierIds: string[]): Promise<Map<string, PoS
   const out = new Map<string, PoSupplierSurchargeRate[]>()
   if (supplierIds.length === 0) return out
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT "id", "supplier_id", "category", "category_key", "rate_per_unit"
+    SELECT "id", "supplier_id", "category", "category_key", "rate_per_unit", "all_lines", "always"
       FROM "po_supplier_surcharge_rates"
      WHERE "supplier_id" = ANY(${supplierIds}::text[])
      ORDER BY "category" ASC
@@ -287,7 +289,7 @@ export type SupplierInput = {
   carriagePaidOver: string | null
   carriageCharge: string | null
   surchargeThreshold: string | null
-  surchargeRates: Array<{ category: string; categoryKey: string; ratePerUnit: string }>
+  surchargeRates: Array<{ category: string; categoryKey: string; ratePerUnit: string; allLines: boolean; always: boolean }>
   discountPercent: string | null
   defaultCategoryId: string | null
   defaultVatTreatment: string | null
@@ -310,12 +312,12 @@ export type SupplierInput = {
 async function insertSurchargeRates(
   tx: Tx,
   supplierId: string,
-  rates: Array<{ category: string; categoryKey: string; ratePerUnit: string }>,
+  rates: Array<{ category: string; categoryKey: string; ratePerUnit: string; allLines: boolean; always: boolean }>,
 ): Promise<void> {
   for (const rate of rates) {
     await tx.$executeRaw`
-      INSERT INTO "po_supplier_surcharge_rates" ("supplier_id", "category", "category_key", "rate_per_unit")
-      VALUES (${supplierId}, ${rate.category}, ${rate.categoryKey}, ${rate.ratePerUnit}::numeric)
+      INSERT INTO "po_supplier_surcharge_rates" ("supplier_id", "category", "category_key", "rate_per_unit", "all_lines", "always")
+      VALUES (${supplierId}, ${rate.category}, ${rate.categoryKey}, ${rate.ratePerUnit}::numeric, ${rate.allLines}, ${rate.always})
     `
   }
 }
@@ -463,13 +465,17 @@ export async function searchCatalogue(
   // assumed. Selecting a column an older shop has never heard of would throw
   // into the catch below and turn the whole product picker into an empty list.
   const withCode = await hasSupplierSkuColumn()
+  // The sale code is what the supplier quotes while an offer runs, so it is
+  // searchable too - probed for the same reason as `supplier_sku`.
+  const withSaleCode = await hasSaleSkuColumn()
   try {
     const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT "id", "name", "sku", "supplier", "cost_price",
              ${withCode ? Prisma.sql`"supplier_sku"` : Prisma.sql`NULL::text AS "supplier_sku"`}
         FROM "shp_products"
        WHERE ("name" ILIKE ${like} OR "sku" ILIKE ${like}
-              ${withCode ? Prisma.sql`OR "supplier_sku" ILIKE ${like}` : Prisma.empty})
+              ${withCode ? Prisma.sql`OR "supplier_sku" ILIKE ${like}` : Prisma.empty}
+              ${withSaleCode ? Prisma.sql`OR "sale_sku" ILIKE ${like}` : Prisma.empty})
          ${supplierNameKeyValue
            ? Prisma.sql`AND lower(regexp_replace(btrim(COALESCE("supplier", '')), '\\s+', ' ', 'g')) = ${supplierNameKeyValue}`
            : Prisma.empty}

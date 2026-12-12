@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db/prisma'
 import { getCapabilities } from './capabilities'
-import { catalogueCostsBySupplier, hasSupplierSkuColumn } from './catalogues'
+import { catalogueCostsBySupplier, hasSaleSkuColumn, hasSupplierSkuColumn } from './catalogues'
 import type {
   ReorderFacts,
   ReorderLastCost,
@@ -186,12 +186,15 @@ export async function searchReorderProducts(term: string, limit = 25): Promise<R
   const capped = Math.max(1, Math.min(100, Math.trunc(limit)))
   try {
     const withCode = await hasSupplierSkuColumn()
+    const withSaleCode = await hasSaleSkuColumn()
     const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT "id", "name", "sku", "supplier", "cost_price", "stock_count", "low_stock_threshold", "track_inventory",
              ${withCode ? Prisma.sql`"supplier_sku"` : Prisma.sql`NULL::text AS "supplier_sku"`}
         FROM "shp_products"
        WHERE "track_inventory" = true
-         AND ("name" ILIKE ${like} OR "sku" ILIKE ${like})
+         AND ("name" ILIKE ${like} OR "sku" ILIKE ${like}
+              ${withCode ? Prisma.sql`OR "supplier_sku" ILIKE ${like}` : Prisma.empty}
+              ${withSaleCode ? Prisma.sql`OR "sale_sku" ILIKE ${like}` : Prisma.empty})
        ORDER BY "name" ASC
        LIMIT ${Prisma.raw(String(capped))}
     `

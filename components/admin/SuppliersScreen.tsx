@@ -157,7 +157,9 @@ export function SuppliersScreen({ canEdit }: { canEdit: boolean }) {
       carriagePaidOver: supplier.carriagePaidOver ?? '',
       carriageCharge: supplier.carriageCharge ?? '',
       surchargeThreshold: supplier.surchargeThreshold ?? '',
-      surchargeRates: supplier.surchargeRates.map((r) => newSurchargeRate({ category: r.category, ratePerUnit: r.ratePerUnit })),
+      surchargeRates: supplier.surchargeRates.map((r) =>
+        newSurchargeRate({ category: r.category, ratePerUnit: r.ratePerUnit, allLines: r.allLines, always: r.always }),
+      ),
       discountPercent: supplier.discountPercent ?? '',
       taxRegistrationNumber: supplier.taxRegistrationNumber ?? '',
       deliveryInstructions: supplier.deliveryInstructions ?? '',
@@ -220,7 +222,12 @@ export function SuppliersScreen({ canEdit }: { canEdit: boolean }) {
         // Nothing is filtered out here: an incomplete row is a mistake to be
         // told about, same as an order line with nothing on it - not one to
         // quietly drop.
-        surchargeRates: form.surchargeRates.map((r) => ({ category: r.category, ratePerUnit: r.ratePerUnit })),
+        surchargeRates: form.surchargeRates.map((r) => ({
+          category: r.category,
+          ratePerUnit: r.ratePerUnit,
+          allLines: r.allLines,
+          always: r.always,
+        })),
         discountPercent: moneyOrNull(form.discountPercent),
         defaultCategoryId: null,
         defaultVatTreatment: null,
@@ -532,9 +539,11 @@ export function SuppliersScreen({ canEdit }: { canEdit: boolean }) {
           <fieldset style={{ border: '1px solid var(--color-border)', borderRadius: 6, padding: '0.75rem', margin: '1rem 0 0' }}>
             <legend style={{ padding: '0 0.375rem', fontSize: 'var(--text-sm)' }}>Sale surcharge</legend>
             <p style={{ ...muted, margin: '0 0 0.5rem' }}>
-              Some suppliers charge more for clearance stock under a small order - set a threshold and what each
-              category costs per unit, and it is added to a draft purchase order by itself. The threshold is checked
-              against the goods plus carriage. Leave the threshold empty and nothing changes.
+              Some suppliers charge per unit on top of the price - on clearance stock under a small order, or on
+              certain goods every time. Set what each category costs per unit and it is added to a draft purchase
+              order by itself. A rate counts sale-coded lines under the threshold unless you tick otherwise: &ldquo;Every
+              line&rdquo; counts lines bought at the ordinary code too, &ldquo;Always&rdquo; charges it whatever the order is worth.
+              The threshold is checked against the goods plus carriage.
             </p>
             <div style={{ display: 'grid', gap: '0.5rem', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', marginBottom: '0.75rem' }}>
               <Field label="Order value (goods plus carriage, net) below which it applies">

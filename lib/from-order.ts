@@ -1,8 +1,8 @@
 import { prisma } from '@/lib/db/prisma'
 import { getCapabilities } from './capabilities'
-import { catalogueNameKey, catalogueSkuKey } from './catalogue-import'
+import { catalogueNameKey, findCatalogueCost } from './catalogue-import'
 import { getPoConfigCached } from './config'
-import { catalogueCostsBySupplier, costKey } from './catalogues'
+import { catalogueCostsBySupplier } from './catalogues'
 import { reorderNameKey, reorderTaxRate, type ReorderSupplierFacts } from './reordering'
 import { fromPence, lineAmounts, scaled } from './totals'
 import type { PoCatalogueCost, PoCostSource, PoShipTo, PoStatus } from './types'
@@ -331,15 +331,20 @@ export async function readSuppliersForOrder(): Promise<ReorderSupplierFacts[]> {
       FROM "po_suppliers"
   `
   const rates = rows.length === 0 ? [] : await prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT "supplier_id", "category_key", "rate_per_unit"
+    SELECT "supplier_id", "category_key", "rate_per_unit", "all_lines", "always"
       FROM "po_supplier_surcharge_rates"
      WHERE "supplier_id" = ANY(${rows.map((r) => r.id as string)}::text[])
   `
-  const ratesBySupplier = new Map<string, Array<{ categoryKey: string; ratePerUnit: string }>>()
+  const ratesBySupplier = new Map<string, ReorderSupplierFacts['surchargeRates']>()
   for (const r of rates) {
     const supplierId = r.supplier_id as string
     const list = ratesBySupplier.get(supplierId) ?? []
-    list.push({ categoryKey: r.category_key as string, ratePerUnit: String(r.rate_per_unit) })
+    list.push({
+      categoryKey: r.category_key as string,
+      ratePerUnit: String(r.rate_per_unit),
+      allLines: r.all_lines === true,
+      always: r.always === true,
+    })
     ratesBySupplier.set(supplierId, list)
   }
 
@@ -773,7 +778,7 @@ export function planFromOrder(
     // the ordinary code (or, blank, our own) is what every line that was not
     // on sale still does exactly as before.
     const supplierSku = item.saleSku ?? item.supplierSku ?? item.sku
-    const listed = supplierSku ? catalogueCosts.get(costKey(supplier.id, catalogueSkuKey(supplierSku))) : undefined
+    const listed = supplierSku ? findCatalogueCost(catalogueCosts, supplier.id, supplierSku) : undefined
     const listCost = listed?.unitCost ?? null
 
     // A sale code with no price behind it is not a line to guess at: the
@@ -900,42 +905,55 @@ export function spendTowardThreshold(netTotal: string, carriageAmount: string): 
 }
 
 /**
- * A supplier's sale surcharge for one group of lines.
+ * A supplier's surcharge for one group of lines.
  *
- * Only lines bought on sale count, and only where their category has a rate -
- * an ordinary line at full price never adds a penny, however many of them sit
- * on the same order. `spend` is goods plus carriage - see
- * `spendTowardThreshold`. Below the threshold, every sale-coded unit's rate is
- * summed by category; above or AT it, there is nothing to charge - "under",
- * never "at or under". The figure charged is capped at the shortfall: a
- * supplier that would rather take five pounds than push the order to their
- * own threshold and beyond is not one this module second-guesses.
+ * Each rate is keyed by category and only touches lines of that category. By
+ * default (both flags false - every rate saved before 021) a rate counts only
+ * lines bought on sale, and only while `spend` (goods plus carriage - see
+ * `spendTowardThreshold`) is under the threshold - "under", never "at or
+ * under" - and what those rates add up to is capped at the shortfall: a
+ * supplier that would rather take five pounds than push the order to their own
+ * threshold is not one this module second-guesses.
  *
- * `thresholdNet == null` or an empty rate list both read as "this supplier has
- * no surcharge", which is what every supplier starts as and what most stay.
+ * A rate can reach further:
+ *   `allLines` - every line of its category counts, sale-coded or not. For a
+ *                supplier whose offer uses its ordinary codes, or who charges
+ *                per unit on everything it delivers.
+ *   `always`   - charged whatever the order is worth: no threshold needed, the
+ *                threshold never waives it and the shortfall never caps it.
+ *                "Chairs £7 each, always" is an always rate.
+ *
+ * No rates at all reads as "this supplier has no surcharge", which is what
+ * every supplier starts as and what most stay. A threshold rate with no
+ * threshold set charges nothing, as before.
  */
 export function surchargeFor(
   lines: Array<{ qty: number; onSale: boolean; category: string | null }>,
   spend: string,
   thresholdNet: string | null,
-  rates: Array<{ categoryKey: string; ratePerUnit: string }>,
+  rates: Array<{ categoryKey: string; ratePerUnit: string; allLines?: boolean; always?: boolean }>,
 ): string {
-  if (thresholdNet == null || rates.length === 0) return '0.00'
-  const thresholdPence = scaled(thresholdNet, 2)
+  if (rates.length === 0) return '0.00'
   const spendPence = scaled(spend, 2)
-  if (spendPence >= thresholdPence) return '0.00'
+  const underThreshold = thresholdNet != null && spendPence < scaled(thresholdNet, 2)
 
-  const rateByKey = new Map(rates.map((r) => [r.categoryKey, scaled(r.ratePerUnit, 4)]))
-  let rawTenThousandths = 0
+  const rateByKey = new Map(rates.map((r) => [r.categoryKey, r]))
+  let thresholdTenThousandths = 0
+  let alwaysTenThousandths = 0
   for (const line of lines) {
-    if (!line.onSale || !line.category) continue
+    if (!line.category) continue
     const rate = rateByKey.get(catalogueNameKey(line.category))
     if (rate == null) continue
-    rawTenThousandths += rate * (Number.isFinite(line.qty) ? line.qty : 0)
+    if (!line.onSale && !rate.allLines) continue
+    const amount = scaled(rate.ratePerUnit, 4) * (Number.isFinite(line.qty) ? line.qty : 0)
+    if (rate.always) alwaysTenThousandths += amount
+    else if (underThreshold) thresholdTenThousandths += amount
   }
-  const rawPence = Math.round(rawTenThousandths / 100)
-  const shortfallPence = thresholdPence - spendPence
-  return fromPence(Math.max(0, Math.min(rawPence, shortfallPence)))
+  let thresholdPence = Math.round(thresholdTenThousandths / 100)
+  if (underThreshold && thresholdNet != null) {
+    thresholdPence = Math.max(0, Math.min(thresholdPence, scaled(thresholdNet, 2) - spendPence))
+  }
+  return fromPence(thresholdPence + Math.round(alwaysTenThousandths / 100))
 }
 
 /**

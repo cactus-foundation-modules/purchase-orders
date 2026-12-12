@@ -61,6 +61,12 @@ export type PoSupplierSurchargeRate = {
    *  `category` actually uses. See `catalogueNameKey`. */
   categoryKey: string
   ratePerUnit: string
+  /** Charged on every line of this category, not only lines bought under a
+   *  sale code - see `surchargeFor`. */
+  allLines: boolean
+  /** Charged whatever the order is worth - the threshold neither waives nor
+   *  caps it. */
+  always: boolean
 }
 
 export type PoSupplier = {

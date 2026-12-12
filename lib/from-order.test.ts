@@ -293,6 +293,44 @@ describe('surchargeFor', () => {
     expect(surchargeFor(lines, '301.00', '300.00', rates)).toBe('0.00')
   })
 
+  describe('per-rate reach', () => {
+    const terms = [
+      { categoryKey: 'furniture', ratePerUnit: '40.0000', allLines: true },
+      { categoryKey: 'seating', ratePerUnit: '7.0000', allLines: true, always: true },
+      { categoryKey: 'sofa (2 seats)', ratePerUnit: '60.0000', allLines: true, always: true },
+    ]
+
+    it('an every-line rate counts lines bought at the ordinary code', () => {
+      const lines = [{ qty: 1, onSale: false, category: 'Furniture' }]
+      expect(surchargeFor(lines, '173.00', '300.00', terms)).toBe('40.00')
+    })
+
+    it('an every-line rate still stops at the threshold', () => {
+      const lines = [{ qty: 2, onSale: false, category: 'Furniture' }]
+      expect(surchargeFor(lines, '346.00', '300.00', terms)).toBe('0.00')
+    })
+
+    it('an always rate is charged over the threshold, and is never capped by the shortfall', () => {
+      const lines = [{ qty: 10, onSale: false, category: 'Seating' }]
+      expect(surchargeFor(lines, '900.00', '300.00', terms)).toBe('70.00')
+      expect(surchargeFor(lines, '295.00', '300.00', terms)).toBe('70.00')
+    })
+
+    it('an always rate needs no threshold at all', () => {
+      const lines = [{ qty: 1, onSale: false, category: 'Sofa (2 seats)' }]
+      expect(surchargeFor(lines, '500.00', null, terms)).toBe('60.00')
+    })
+
+    it('mixes: always rates in full, threshold rates capped at the shortfall', () => {
+      const lines = [
+        { qty: 1, onSale: false, category: 'Furniture' },
+        { qty: 4, onSale: false, category: 'Seating' },
+      ]
+      // 280 spent, 20 short: furniture's 40 is capped to 20, chairs' 28 in full.
+      expect(surchargeFor(lines, '280.00', '300.00', terms)).toBe('48.00')
+    })
+  })
+
   it('nothing where the supplier has no threshold set, whatever the rates say', () => {
     const lines = [{ qty: 3, onSale: true, category: 'Seating' }]
     expect(surchargeFor(lines, '10.00', null, rates)).toBe('0.00')

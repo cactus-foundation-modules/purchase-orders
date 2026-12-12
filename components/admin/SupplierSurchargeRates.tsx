@@ -2,17 +2,18 @@
 
 import { input, linkButton, table, td, th, thRight } from './ui'
 
-// The row editor for a supplier's sale-surcharge categories - a much smaller
+// The row editor for a supplier's surcharge categories - a much smaller
 // version of order/LineEditor.tsx's add/remove-row pattern: two text boxes
-// per row (what the category is called, what it costs per unit), no catalogue
-// search, because a surcharge rate is not a product to look up.
+// per row (what the category is called, what it costs per unit) and two ticks
+// for how far the rate reaches (see lib/from-order.ts `surchargeFor`), no
+// catalogue search, because a surcharge rate is not a product to look up.
 
-export type SurchargeRateRow = { key: string; category: string; ratePerUnit: string }
+export type SurchargeRateRow = { key: string; category: string; ratePerUnit: string; allLines: boolean; always: boolean }
 
 let counter = 0
 export function newSurchargeRate(patch: Partial<SurchargeRateRow> = {}): SurchargeRateRow {
   counter += 1
-  return { key: `rate-${counter}`, category: '', ratePerUnit: '', ...patch }
+  return { key: `rate-${counter}`, category: '', ratePerUnit: '', allLines: false, always: false, ...patch }
 }
 
 type SupplierSurchargeRatesProps = {
@@ -32,6 +33,8 @@ export function SupplierSurchargeRates({ rates, onChange, onRemove, onAdd }: Sup
               <tr>
                 <th style={th}>Category</th>
                 <th style={thRight}>Rate per unit</th>
+                <th style={th} title="Lines bought at the ordinary code count too, not only sale-coded ones">Every line</th>
+                <th style={th} title="Charged whatever the order is worth - the threshold neither waives nor caps it">Always</th>
                 <th style={th}></th>
               </tr>
             </thead>
@@ -54,6 +57,22 @@ export function SupplierSurchargeRates({ rates, onChange, onRemove, onAdd }: Sup
                       onChange={(e) => onChange(rate.key, { ratePerUnit: e.target.value })}
                       placeholder="e.g. 6.00"
                       aria-label={`Rate ${index + 1}`}
+                    />
+                  </td>
+                  <td style={td}>
+                    <input
+                      type="checkbox"
+                      checked={rate.allLines}
+                      onChange={(e) => onChange(rate.key, { allLines: e.target.checked })}
+                      aria-label={`Every line ${index + 1}`}
+                    />
+                  </td>
+                  <td style={td}>
+                    <input
+                      type="checkbox"
+                      checked={rate.always}
+                      onChange={(e) => onChange(rate.key, { always: e.target.checked })}
+                      aria-label={`Always ${index + 1}`}
                     />
                   </td>
                   <td style={td}>

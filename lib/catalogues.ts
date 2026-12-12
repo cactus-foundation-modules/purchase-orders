@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db/prisma'
 import { getCapabilities } from './capabilities'
 import { getPoConfigCached } from './config'
-import { catalogueNameKey, catalogueSkuKey, type CatalogueImportItem, type ResolvedMapping } from './catalogue-import'
+import { catalogueExactKey, catalogueNameKey, catalogueSkuKey, findListedCost, type CatalogueImportItem, type ResolvedMapping } from './catalogue-import'
 import type { ShopProductForSupplier } from './catalogue-matching'
 import type {
   CatalogueProduct,
@@ -317,6 +317,8 @@ export async function catalogueCostsForSupplier(supplierId: string): Promise<Map
 /** The key a multi-supplier lookup is held under. Two suppliers stocking the
  *  same manufacturer's code at two prices is the ordinary case, not the odd
  *  one, so a bare code is never enough to price a line with. */
+export { findCatalogueCost, findListedCost } from './catalogue-import'
+
 export function costKey(supplierId: string, supplierSkuKey: string): string {
   return `${supplierId}::${supplierSkuKey}`
 }
@@ -341,18 +343,37 @@ export async function catalogueCostsBySupplier(supplierIds: string[]): Promise<M
   if (!supplierCatalogues) return out
 
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT DISTINCT ON (c."supplier_id", i."supplier_sku_key")
+    SELECT DISTINCT ON (c."supplier_id", upper(btrim(i."supplier_sku")))
            c."supplier_id", i."supplier_sku_key", i."supplier_sku", i."description", i."unit_cost",
            i."discontinued", i."lead_time_days", i."minimum_order_qty", i."category",
            c."id" AS "catalogue_id", c."name" AS "catalogue_name"
       FROM "po_catalogue_items" i
       JOIN "po_supplier_catalogues" c ON c."id" = i."catalogue_id"
      WHERE c."supplier_id" = ANY(${supplierIds}::text[])
-     ORDER BY c."supplier_id", i."supplier_sku_key", c."last_imported_at" DESC NULLS LAST, c."created_at" DESC
+     ORDER BY c."supplier_id", upper(btrim(i."supplier_sku")), c."last_imported_at" DESC NULLS LAST, c."created_at" DESC
   `
 
+  // Every code goes in twice: under the code as written (`catalogueExactKey`)
+  // and under the punctuation-blind key. The key entry is only kept while one
+  // code owns it - two codes that differ only in punctuation are two products,
+  // so a lookup that cannot say which one it means gets nothing rather than
+  // the wrong price. `findCatalogueCost` tries the exact form first.
+  const looseOwner = new Map<string, string>()
+  const ambiguous = new Set<string>()
   for (const r of rows) {
-    out.set(costKey(r.supplier_id as string, r.supplier_sku_key as string), {
+    const supplierId = r.supplier_id as string
+    const exact = costKey(supplierId, catalogueExactKey(r.supplier_sku as string))
+    const loose = costKey(supplierId, r.supplier_sku_key as string)
+    const owner = looseOwner.get(loose)
+    if (owner === undefined) looseOwner.set(loose, exact)
+    else if (owner !== exact) ambiguous.add(loose)
+  }
+
+  for (const r of rows) {
+    const supplierId = r.supplier_id as string
+    const exact = costKey(supplierId, catalogueExactKey(r.supplier_sku as string))
+    const loose = costKey(supplierId, r.supplier_sku_key as string)
+    const cost: PoCatalogueCost = {
       catalogueId: r.catalogue_id as string,
       catalogueName: r.catalogue_name as string,
       supplierSku: r.supplier_sku as string,
@@ -362,10 +383,13 @@ export async function catalogueCostsBySupplier(supplierIds: string[]): Promise<M
       leadTimeDays: r.lead_time_days == null ? null : Number(r.lead_time_days),
       minimumOrderQty: num(r.minimum_order_qty),
       category: text(r.category),
-    })
+    }
+    out.set(exact, cost)
+    if (!ambiguous.has(loose)) out.set(loose, cost)
   }
   return out
 }
+
 
 // ---------------------------------------------------------------------------
 // Cross-module reads, every one of them guarded
@@ -430,6 +454,30 @@ export async function hasSupplierSkuColumn(): Promise<boolean> {
   }
 }
 
+/** Whether shop's product table carries the sale code (`sale_sku`, shop
+ *  migration 018). Probed for the same reason as `supplier_sku` above: the
+ *  product pickers search on it, and naming a column an older shop lacks would
+ *  throw and empty the picker. */
+let saleSkuColumn: { value: boolean; at: number } | null = null
+
+export async function hasSaleSkuColumn(): Promise<boolean> {
+  if (saleSkuColumn && Date.now() - saleSkuColumn.at < COLUMN_TTL_MS) return saleSkuColumn.value
+  try {
+    const rows = await prisma.$queryRaw<{ present: bigint }[]>`
+      SELECT count(*) AS "present"
+        FROM information_schema.columns
+       WHERE "table_schema" = 'public'
+         AND "table_name" = 'shp_products'
+         AND "column_name" = 'sale_sku'
+    `
+    const value = Number(rows[0]?.present ?? 0) > 0
+    saleSkuColumn = { value, at: Date.now() }
+    return value
+  } catch {
+    return false
+  }
+}
+
 /**
  * Every product the shop files under this supplier's name, for the comparison.
  *
@@ -481,7 +529,7 @@ export function applyCatalogueCosts(
   return products.map((product) => {
     const code = product.supplierSku?.trim() || product.sku?.trim() || ''
     if (code === '') return product
-    const cost = costs.get(catalogueSkuKey(code))
+    const cost = findListedCost(costs, code)
     if (!cost || cost.unitCost == null) return product
     return {
       ...product,

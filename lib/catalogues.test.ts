@@ -2,8 +2,11 @@ import { describe, it, expect } from 'vitest'
 import { parseCsv } from './csv'
 import {
   applyRetailDiscount,
+  catalogueExactKey,
   catalogueNameKey,
   catalogueSkuKey,
+  findCatalogueCost,
+  findListedCost,
   parseCatalogueCsv,
   parseListFlag,
   parseListMoney,
@@ -225,6 +228,13 @@ describe('parseCatalogueCsv', () => {
     expect(different.items).toHaveLength(1)
     expect(different.items[0]!.unitCost).toBe('40.0000')
     expect(different.problems[0]!.message).toContain('twice saying two different things')
+  })
+
+  it('keeps two codes that differ only in punctuation when they are two different products', () => {
+    const twins = parseCatalogueCsv('Code,Description,Price\nTB1200-C-KO,Rectangular table,198.00\nTB1200C-K-O,Circular table,173.00\n')
+    expect(twins.items.map((i) => i.supplierSku)).toEqual(['TB1200-C-KO', 'TB1200C-K-O'])
+    expect(twins.duplicateRows).toBe(0)
+    expect(twins.problems).toEqual([])
   })
 
   it('finds the headings on row four, under a title and a row of group headings', () => {
@@ -743,5 +753,39 @@ describe('planFromOrder with a price list', () => {
       expect(line.onSale).toBe(false)
       expect(line.category).toBeNull()
     })
+  })
+})
+
+describe('findListedCost / findCatalogueCost', () => {
+  const rect = cost({ supplierSku: 'TB1200-C-KO', unitCost: '198.0000' })
+  const circ = cost({ supplierSku: 'TB1200C-K-O', unitCost: '173.0000' })
+  const solo = cost({ supplierSku: 'DS-1234' })
+  // What catalogueCostsBySupplier builds: every code as written, and the
+  // punctuation-blind key only where one code owns it.
+  const costs = new Map<string, PoCatalogueCost>([
+    [catalogueExactKey('TB1200-C-KO'), rect],
+    [catalogueExactKey('TB1200C-K-O'), circ],
+    [catalogueExactKey('DS-1234'), solo],
+    ['DS1234', solo],
+  ])
+
+  it('prices each twin by its own code', () => {
+    expect(findListedCost(costs, 'TB1200C-K-O')?.unitCost).toBe('173.0000')
+    expect(findListedCost(costs, 'tb1200-c-ko ')?.unitCost).toBe('198.0000')
+  })
+
+  it('refuses to guess between twins on a punctuation-blind code', () => {
+    expect(findListedCost(costs, 'TB1200CKO')).toBeUndefined()
+  })
+
+  it('still matches a lone code written another way', () => {
+    expect(findListedCost(costs, 'ds 1234')).toBe(solo)
+  })
+
+  it('does the same in a multi-supplier map', () => {
+    const multi = new Map([...costs].map(([k, v]) => [`s1::${k}`, v]))
+    expect(findCatalogueCost(multi, 's1', 'TB1200C-K-O')?.unitCost).toBe('173.0000')
+    expect(findCatalogueCost(Object.fromEntries(multi), 's1', 'DS1234')).toBe(solo)
+    expect(findCatalogueCost(multi, 's2', 'DS1234')).toBeUndefined()
   })
 })

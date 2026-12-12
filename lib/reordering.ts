@@ -1,4 +1,4 @@
-import { catalogueSkuKey } from './catalogue-import'
+import { findCatalogueCost } from './catalogue-import'
 import { fromPence, lineAmounts, scaled } from './totals'
 import type {
   PoCatalogueCost,
@@ -74,8 +74,9 @@ export type ReorderSupplierFacts = {
    *  customer order's sale SKU, so a sale-coded line can never reach it and
    *  the field can never fire there. */
   surchargeThreshold: string | null
-  /** Only the key and the rate - matching, never display. */
-  surchargeRates: Array<{ categoryKey: string; ratePerUnit: string }>
+  /** Only what matching needs, never display - see `surchargeFor` for the two
+   *  flags. Absent flags read as false, the behaviour before 021. */
+  surchargeRates: Array<{ categoryKey: string; ratePerUnit: string; allLines?: boolean; always?: boolean }>
 }
 
 /** What this supplier last charged for this product, off their last order line. */
@@ -204,7 +205,7 @@ export function unitCostFor(
   supplierSku: string | null
 } {
   const code = product.supplierSku?.trim() || product.sku?.trim() || ''
-  const listed = code && catalogueCosts ? catalogueCosts[`${supplierId}::${catalogueSkuKey(code)}`] : undefined
+  const listed = code && catalogueCosts ? findCatalogueCost(catalogueCosts, supplierId, code) : undefined
   // Their words for the thing come off the LIST, not off the price on it: a
   // code recorded without a figure is a code with no price, but it is still the
   // name they filed it under and still the name to order it by.

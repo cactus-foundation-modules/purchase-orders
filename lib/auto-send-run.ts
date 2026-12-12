@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db/prisma'
-import { catalogueSkuKey } from './catalogue-import'
-import { catalogueCostsBySupplier, costKey } from './catalogues'
+import { findCatalogueCost } from './catalogue-import'
+import { catalogueCostsBySupplier } from './catalogues'
 import { getPoConfigCached, type PoConfig } from './config'
 import { getOrder, getSupplier } from './db'
 import { readShopOrder } from './from-order'
@@ -190,7 +190,7 @@ export async function gatherSendFacts(orderId: string, config: PoConfig): Promis
   const costs = config.supplierCatalogues ? await catalogueCostsBySupplier([order.supplierId]) : null
   const lines: SendLineFacts[] = order.lines.map((line) => {
     if (!costs) return { description: line.description, unitCost: line.unitCost, catalogue: 'NOT_CHECKED' }
-    const listed = line.supplierSku ? costs.get(costKey(order.supplierId, catalogueSkuKey(line.supplierSku))) : undefined
+    const listed = line.supplierSku ? findCatalogueCost(costs, order.supplierId, line.supplierSku) : undefined
     const listCost = listed?.unitCost == null ? null : Number(listed.unitCost)
     const catalogue = listCost == null || !Number.isFinite(listCost)
       ? 'MISSING'

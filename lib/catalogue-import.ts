@@ -1,6 +1,6 @@
 import { forEachCsvRow } from './csv'
 import { scaled } from './totals'
-import type { PoCatalogueItem } from './types'
+import type { PoCatalogueCost, PoCatalogueItem } from './types'
 
 // Turning a supplier's spreadsheet into rows of a price list, and nothing else.
 //
@@ -92,6 +92,37 @@ export function squashHeader(value: string): string {
  */
 export function catalogueSkuKey(value: string): string {
   return value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+}
+
+/**
+ * The code as the supplier wrote it, only uppercased and trimmed.
+ *
+ * Some suppliers number two different products with codes that differ only in
+ * punctuation - "DRL1200-C-KO" a rectangular table, "DRL1200C-K-O" a circular
+ * one - so the punctuation-blind key above cannot tell them apart. A lookup
+ * tries this form first and falls back to the key only when the key names a
+ * single code (see `findListedCost` in lib/catalogues.ts). The leading "=" keeps
+ * it from ever colliding with a key in the same map.
+ */
+export function catalogueExactKey(value: string): string {
+  return `=${value.trim().toUpperCase()}`
+}
+
+/** The listed price for one code in a single supplier's map (as
+ *  `catalogueCostsForSupplier` returns it): the code as written first, then the
+ *  punctuation-blind key, which only answers where exactly one code owns it. */
+export function findListedCost(costs: Map<string, PoCatalogueCost>, code: string): PoCatalogueCost | undefined {
+  return costs.get(catalogueExactKey(code)) ?? costs.get(catalogueSkuKey(code))
+}
+
+/** The same lookup in a multi-supplier map keyed by `costKey` in lib/catalogues.ts (`<supplierId>::<key>`). */
+export function findCatalogueCost(
+  costs: Map<string, PoCatalogueCost> | Record<string, PoCatalogueCost>,
+  supplierId: string,
+  code: string,
+): PoCatalogueCost | undefined {
+  const get = (k: string) => (costs instanceof Map ? costs.get(k) : costs[k])
+  return get(`${supplierId}::${catalogueExactKey(code)}`) ?? get(`${supplierId}::${catalogueSkuKey(code)}`)
 }
 
 /** Normalised catalogue name, matching the `name_key` column. */
@@ -459,6 +490,7 @@ export function parseCatalogueCsv(text: string, mapping?: CatalogueMapping | nul
   }
 
   const seen = new Map<string, CatalogueImportItem>()
+  const seenLoose = new Map<string, CatalogueImportItem>()
 
   // The second read, and the one that does the work. Only the handful of cells a
   // price list actually wants is kept out of each row; everything else - the
@@ -519,7 +551,17 @@ export function parseCatalogueCsv(text: string, mapping?: CatalogueMapping | nul
       discontinued: parseListFlag(cell(row, 'discontinued')),
     }
 
-    const already = seen.get(key)
+    // Duplicates are judged on the code as written. The same code printed two
+    // ways ("DS-1" on one tab, "ds 1" on the next) is still a duplicate when the
+    // two rows say the same thing; codes that differ only in punctuation and say
+    // different things are two products, and both are kept.
+    const exact = catalogueExactKey(supplierSku)
+    const twin = seenLoose.get(key)
+    if (!seen.has(exact) && twin && sameItem(twin, item)) {
+      duplicateRows += 1
+      return
+    }
+    const already = seen.get(exact)
     if (already) {
       if (sameItem(already, item)) duplicateRows += 1
       else {
@@ -531,7 +573,8 @@ export function parseCatalogueCsv(text: string, mapping?: CatalogueMapping | nul
       return
     }
 
-    seen.set(key, item)
+    seen.set(exact, item)
+    if (!seenLoose.has(key)) seenLoose.set(key, item)
     items.push(item)
   })
 
