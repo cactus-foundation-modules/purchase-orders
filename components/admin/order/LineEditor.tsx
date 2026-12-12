@@ -13,7 +13,8 @@ type LineEditorProps = {
   supplierId: string
   onChange: (key: string, patch: Partial<LineForm>) => void
   onRemove: (key: string) => void
-  onAdd: (patch?: Partial<LineForm>) => void
+  /** `product` is the catalogue product a line was added from, when it was. */
+  onAdd: (patch?: Partial<LineForm>, product?: CatalogueProduct) => void
 }
 
 export function LineEditor({ lines, currency, lineTotals, hasCatalogue, supplierId, onChange, onRemove, onAdd }: LineEditorProps) {
@@ -201,7 +202,7 @@ export function LineEditor({ lines, currency, lineTotals, hasCatalogue, supplier
                     // so a line goes out under the code they will recognise.
                     supplierSku: p.supplierSku ?? '',
                     unitCost: p.costPrice ?? '0',
-                  })
+                  }, p)
                   setTerm('')
                 }}
               >

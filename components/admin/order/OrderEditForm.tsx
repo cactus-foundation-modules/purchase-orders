@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import type { orderTotals } from '@/modules/purchase-orders/lib/totals'
 import type { PoSupplier } from '@/modules/purchase-orders/lib/types'
 import { card, Field, input, Money, muted } from '../ui'
-import { newLine, type Form, type LineForm } from './form'
+import { newLine, supplierForProduct, type Form, type LineForm } from './form'
 import { LineEditor } from './LineEditor'
 import { Totals } from './Totals'
 
@@ -165,7 +165,15 @@ export function OrderEditForm({ form, setForm, suppliers, totals, hasCatalogue }
         supplierId={form.supplierId}
         onChange={setLine}
         onRemove={removeLine}
-        onAdd={(patch) => setForm((f) => ({ ...f, lines: [...f.lines, newLine(patch)] }))}
+        onAdd={(patch, product) =>
+          setForm((f) => {
+            const lines = [...f.lines, newLine(patch)]
+            // A product picked before the supplier takes its supplier with it,
+            // so the line is priced off their list and their surcharge applies.
+            const from = !f.supplierId && product ? supplierForProduct(suppliers, product.supplier) : null
+            return { ...f, lines, ...(from ? { supplierId: from.id } : {}) }
+          })
+        }
       />
 
       <div style={card}>

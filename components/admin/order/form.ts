@@ -1,4 +1,4 @@
-import type { PoOrder } from '@/modules/purchase-orders/lib/types'
+import type { PoOrder, PoSupplier } from '@/modules/purchase-orders/lib/types'
 
 // The order form: its shape, how it is filled from an order, and what it sends
 // back. Its own file so the screen that owns the state, the editor that draws
@@ -233,4 +233,27 @@ export function formBody(form: Form, amendReason: string) {
       sourceOrderItemId: l.sourceOrderItemId,
     })),
   }
+}
+
+// Same normalisation as `supplierNameKey` in lib/db.ts, which cannot be
+// imported here: that file reaches the database.
+const nameKey = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ')
+
+/**
+ * The supplier a catalogue product comes from, for an order that has none picked
+ * yet. A product added before the supplier box is filled in otherwise goes on
+ * at the shop's own cost and the order is never priced off the supplier's list
+ * or given their surcharge, because both need to know who it is from. Matches
+ * the supplier's own name or the shop supplier it is linked to; only suppliers
+ * that can be ordered from.
+ */
+export function supplierForProduct(suppliers: PoSupplier[], productSupplier: string | null): PoSupplier | null {
+  if (!productSupplier || productSupplier.trim() === '') return null
+  const key = nameKey(productSupplier)
+  const enabled = suppliers.filter((s) => s.status === 'ENABLED')
+  return (
+    enabled.find((s) => s.nameKey === key || nameKey(s.name) === key) ??
+    enabled.find((s) => s.shopSupplierName != null && nameKey(s.shopSupplierName) === key) ??
+    null
+  )
 }
