@@ -48,6 +48,9 @@ things.
   (today unless you say otherwise), and a bill against the order is dated to
   that day when it is approved, because a payment made before the invoice is
   the tax point. The proof goes into the books with the bill.
+- Standing delivery instructions per supplier, which go in every purchase order
+  email to them - the first one and any revised one - for the request that
+  belongs to that supplier and nobody else.
 - An accounts department address per supplier, and a switch that sends the
   payment note there instead of to the people who take the orders - which is
   where a proforma tells you to send it.

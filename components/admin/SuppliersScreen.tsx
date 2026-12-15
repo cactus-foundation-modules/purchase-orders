@@ -590,8 +590,11 @@ export function SuppliersScreen({ canEdit }: { canEdit: boolean }) {
           </fieldset>
 
           <div style={{ marginTop: '0.75rem', display: 'grid', gap: '0.75rem' }}>
-            <Field label="Delivery instructions">
-              <textarea rows={2} style={input} value={form.deliveryInstructions} onChange={(e) => setForm({ ...form, deliveryInstructions: e.target.value })} />
+            <Field
+              label="Delivery instructions"
+              hint="Goes in every purchase order you email this supplier, the first one and any revised one, under the delivery address. Not printed on the order itself. If you have reworded those emails in Settings, Emails, put {{deliveryInstructions}} where you want it."
+            >
+              <textarea rows={2} style={input} value={form.deliveryInstructions} onChange={(e) => setForm({ ...form, deliveryInstructions: e.target.value })} maxLength={2000} />
             </Field>
             <Field
               label="A message on their own order page"

@@ -12,6 +12,7 @@ import type { PoPrintApproving } from '@/modules/purchase-orders/lib/print-token
 import { poReturnDocumentPdf } from '@/modules/purchase-orders/lib/return-pdf'
 import type { PoDocContext } from '@/modules/purchase-orders/lib/doc-context'
 import type { PoRetDocContext } from '@/modules/purchase-orders/lib/return-doc-context'
+import { deliveryInstructionsHtml } from '@/modules/purchase-orders/lib/delivery-instructions-email'
 
 // The emails this module sends a supplier: here is your order, here is the
 // amended one, please treat that one as cancelled, and here are the goods coming
@@ -195,7 +196,9 @@ export function proformaPaidRecipients(supplier: {
  * `kind` picks the template: the first time it goes out (and the same again, for a
  * supplier who lost it), and the amended one that replaces it. `approving` is the
  * send that approves it as it goes, so the attached sheet carries the name under
- * "Authorised by" that every later copy will. Throws on anything that stops it going, because the person who
+ * "Authorised by" that every later copy will. `deliveryInstructions` is the
+ * supplier record's own standing instruction, read live - see
+ * `deliveryInstructionsHtml`. Throws on anything that stops it going, because the person who
  * pressed the button is owed a real error rather than a green tick and silence.
  */
 export async function sendOrderToSupplier(
@@ -205,6 +208,7 @@ export async function sendOrderToSupplier(
   reason?: string | null,
   portalLink?: string | null,
   approving?: PoPrintApproving,
+  deliveryInstructions?: string | null,
 ): Promise<void> {
   if (!isEmailConfigured()) {
     throw new Error('Email is not set up on this site. Add a Brevo key or SMTP details in Settings, Emails.')
@@ -221,6 +225,7 @@ export async function sendOrderToSupplier(
           requiredByDate: order.requiredByDate ?? 'as soon as you can',
           shipTo: shipToHtml(ctx),
           lines: linesHtml(ctx),
+          deliveryInstructions: deliveryInstructionsHtml(deliveryInstructions),
           portalLink: portalLinkHtml(portalLink ?? null),
           siteName: name,
         }
@@ -230,6 +235,7 @@ export async function sendOrderToSupplier(
           revision: String(order.revision),
           amendmentReason: (reason ?? '').trim(),
           orderTotal: formatMoney(order.total, order.currency),
+          deliveryInstructions: deliveryInstructionsHtml(deliveryInstructions),
           portalLink: portalLinkHtml(portalLink ?? null),
           siteName: name,
         }

@@ -120,6 +120,8 @@ describe('a person pressing Send', () => {
       LINK,
       // The attached sheet is drawn with their name under "Authorised by".
       { userId: 'user-1' },
+      // Acme has no standing delivery instructions.
+      null,
     )
     expect(recordOrderSent).toHaveBeenCalledWith('o1', { name: 'Acme Supplies' }, { heading: 'Purchase order' }, [
       'orders@acme.example',
@@ -187,7 +189,7 @@ describe('a person pressing Send', () => {
     const res = await press()
     expect((await res.json()).kind).toBe('amended')
     expect(loadPoDocContext).toHaveBeenCalledWith('o1', undefined)
-    expect(sendOrderToSupplier).toHaveBeenCalledWith(CTX, expect.anything(), 'amended', null, LINK, undefined)
+    expect(sendOrderToSupplier).toHaveBeenCalledWith(CTX, expect.anything(), 'amended', null, LINK, undefined, null)
     expect(setOrderStatus).not.toHaveBeenCalled()
     expect(recordAudit.mock.calls.map((c) => c[2])).toEqual(['order.amendment-sent'])
     expect(recordAudit.mock.calls[0]![3]).toMatchObject({ revision: 3, note: null, portalLink: true })
@@ -200,7 +202,7 @@ describe('a person pressing Send', () => {
     row.lastSentRevision = 1
     const res = await press()
     expect((await res.json()).kind).toBe('resent')
-    expect(sendOrderToSupplier).toHaveBeenCalledWith(CTX, expect.anything(), 'sent', null, LINK, undefined)
+    expect(sendOrderToSupplier).toHaveBeenCalledWith(CTX, expect.anything(), 'sent', null, LINK, undefined, null)
     expect(setOrderStatus).not.toHaveBeenCalled()
     expect(recordAudit.mock.calls.map((c) => c[2])).toEqual(['order.resent'])
     expect(recordAudit.mock.calls[0]![3]).toMatchObject({ revision: 1 })
@@ -268,7 +270,7 @@ describe('the automatic job sending', () => {
 
     expect(loadPoDocContext).toHaveBeenCalledWith('o1', { approvingAutomatically: true })
     expect(mintPortalLink).toHaveBeenCalledWith('o1', 'PO-00101', null)
-    expect(sendOrderToSupplier).toHaveBeenCalledWith(CTX, expect.anything(), 'sent', null, LINK, { automatic: true })
+    expect(sendOrderToSupplier).toHaveBeenCalledWith(CTX, expect.anything(), 'sent', null, LINK, { automatic: true }, null)
     expect(setOrderStatus).toHaveBeenCalledWith('o1', 'SENT', { approvedAutomatically: true }, null)
     // Marked as being emailed before the email, as sent the moment it returned,
     // and only then everything else.
@@ -328,5 +330,27 @@ describe('the automatic job sending', () => {
     const refused = executeRaw.mock.calls.find((c) => (c[0] as TemplateStringsArray).join('?').includes(`'REFUSED'`))!
     expect(String(refused[1])).toMatch(/^The email went to the supplier.*do not send it again\.$/)
     expect(recordAudit).toHaveBeenCalledWith('order', 'o1', 'order.auto-send-refused', expect.objectContaining({ by: 'AUTO' }), null)
+  })
+})
+
+describe("the supplier's standing delivery instructions", () => {
+  it('travel with the order email, read from the supplier record as it stands now', async () => {
+    getSupplier.mockResolvedValue({
+      name: 'Acme Supplies',
+      email: 'orders@acme.example',
+      emailCc: null,
+      deliveryInstructions: 'Please book it in with the site before it leaves you.',
+    })
+    const res = await press()
+    expect(res.status).toBe(200)
+    expect(sendOrderToSupplier).toHaveBeenCalledWith(
+      CTX,
+      { to: 'orders@acme.example', cc: [] },
+      'sent',
+      null,
+      LINK,
+      { userId: 'user-1' },
+      'Please book it in with the site before it leaves you.',
+    )
   })
 })

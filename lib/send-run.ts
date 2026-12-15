@@ -156,7 +156,15 @@ export async function sendOrderRun(options: SendRunOptions): Promise<SendRunResu
   if (by === 'AUTO' && !(await markMailing(id, stamp ?? ''))) return { outcome: 'stale' }
 
   try {
-    await sendOrderToSupplier(ctx, recipients, kind === 'amended' ? 'amended' : 'sent', note, portalLink, approver)
+    await sendOrderToSupplier(
+      ctx,
+      recipients,
+      kind === 'amended' ? 'amended' : 'sent',
+      note,
+      portalLink,
+      approver,
+      supplier?.deliveryInstructions ?? null,
+    )
   } catch (error) {
     if (by === 'AUTO') await backToQueue(id)
     return { outcome: 'failed', error: error instanceof Error ? error.message : 'The order could not be sent.' }

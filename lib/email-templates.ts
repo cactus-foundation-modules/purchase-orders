@@ -33,14 +33,19 @@ export const purchaseOrdersEmailTemplates: EmailTemplateDef[] = [
       '{{lines}}' +
       '<p>Delivery is wanted by {{requiredByDate}}, to:</p>' +
       '<p>{{shipTo}}</p>' +
+      '{{deliveryInstructions}}' +
       '{{portalLink}}' +
       '<p>Thank you,<br />{{siteName}}</p>',
-    mergeTags: ['supplierName', 'orderNumber', 'orderTotal', 'requiredByDate', 'shipTo', 'lines', 'portalLink', 'siteName'],
+    mergeTags: [
+      'supplierName', 'orderNumber', 'orderTotal', 'requiredByDate', 'shipTo', 'lines', 'deliveryInstructions', 'portalLink', 'siteName',
+    ],
     requiredTags: ['orderNumber'],
     // portalLink is a whole paragraph built in code, or nothing at all where the
     // supplier link is switched off - so a template carrying it never ends up
-    // with a dangling "see it online:" and no link after it.
-    rawTags: ['lines', 'shipTo', 'portalLink'],
+    // with a dangling "see it online:" and no link after it. deliveryInstructions
+    // is the same: the supplier record's standing instruction under its own
+    // heading, or nothing where the supplier has none.
+    rawTags: ['lines', 'shipTo', 'deliveryInstructions', 'portalLink'],
     transactional: true,
   },
   {
@@ -56,11 +61,14 @@ export const purchaseOrdersEmailTemplates: EmailTemplateDef[] = [
       '<p><strong>This is a revised purchase order.</strong> Revision {{revision}} of purchase order <strong>{{orderNumber}}</strong> is attached and replaces the one we sent before.</p>' +
       '<p><strong>Please ignore the previous purchase order</strong> and work to this one only.</p>' +
       '<p>{{amendmentReason}}</p>' +
+      '{{deliveryInstructions}}' +
       '{{portalLink}}' +
       '<p>Thank you,<br />{{siteName}}</p>',
-    mergeTags: ['supplierName', 'orderNumber', 'revision', 'amendmentReason', 'orderTotal', 'portalLink', 'siteName'],
+    mergeTags: [
+      'supplierName', 'orderNumber', 'revision', 'amendmentReason', 'orderTotal', 'deliveryInstructions', 'portalLink', 'siteName',
+    ],
     requiredTags: ['orderNumber'],
-    rawTags: ['portalLink'],
+    rawTags: ['deliveryInstructions', 'portalLink'],
     transactional: true,
   },
   {
