@@ -344,7 +344,7 @@ async function readOnOrder(ids: string[]): Promise<Record<string, number>> {
            )) AS "on_order"
       FROM "po_order_lines" l
       JOIN "po_orders" o ON o."id" = l."order_id"
-     WHERE l."product_id" = ANY(${ids}::text[])
+     WHERE l."product_id" = ANY(${ids}::text[]) AND NOT l."is_charge"
        AND o."status" = ANY(${OPEN_ORDER_STATUSES}::text[])
      GROUP BY l."product_id"
   `

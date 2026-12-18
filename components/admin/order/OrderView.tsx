@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { withUnit } from '@/modules/purchase-orders/lib/money'
 import { autoSendLine, SENT_AUTOMATICALLY } from '@/modules/purchase-orders/lib/auto-send'
 import { appliedDiscount } from '@/modules/purchase-orders/lib/totals'
+import { highestTaxRate } from '@/modules/purchase-orders/lib/billing'
 import { isReceivable, outstanding } from '@/modules/purchase-orders/lib/receiving'
 import type { PoStanding } from '@/modules/purchase-orders/lib/standing'
 import type {
@@ -33,6 +34,8 @@ import {
   th,
   thRight,
 } from '../ui'
+import { AddCharge, type NewCharge } from './AddCharge'
+import { CreditNotesCard } from './CreditNotesCard'
 import { DespatchesCard } from './DespatchesCard'
 import { EmailedDocumentsCard } from './EmailedDocumentsCard'
 import { ProformaCard, proformaCardShows } from './ProformaCard'
@@ -51,6 +54,11 @@ export type OrderViewProps = {
   receipts: PoReceiptSummary[]
   returns: PoReturnSummary[]
   bills: PoBillSummary[]
+  /** Whoever is looking may send a credit note to the books. */
+  canSendCreditsToBooks: boolean
+  /** Null unless whoever is looking may enter a credit note that came by post;
+   *  called once one is filed, to reload the order. */
+  onCreditFiled: (() => void) | null
   /** `/…/m/purchase-orders/returns` and `/…/bills`, for the rows that link out. */
   returnsBase: string
   billsBase: string
@@ -58,6 +66,11 @@ export type OrderViewProps = {
   shopOrdersBase: string
   /** Null unless this order is one whose lines can still be given up on. */
   onCancelLine: ((lineId: string) => void) | null
+  /** Null unless this order can take a charge put on after it went out, and
+   *  whoever is looking may put one on. Resolves to an error, or null. */
+  onAddCharge: ((charge: NewCharge) => Promise<string | null>) | null
+  /** Null unless a charge with nothing against it may be taken off. */
+  onRemoveCharge: ((lineId: string) => void) | null
   /** Null until the supplier link has loaded, which is a request of its own. */
   portal: PortalState | null
   /** The link just made, shown once. Only its hash is stored, so this is the
@@ -165,12 +178,15 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
  * at - who, when, where to, the notes, and the trail of who did what.
  */
 export function OrderView({
-  order, standing, history, siteTimezone, revisions, receipts, returns, bills, returnsBase, billsBase, shopOrdersBase,
-  onCancelLine, portal, newLink, onRevokeLink, onRevokeAllLinks, onApplyDate,
+  order, standing, history, siteTimezone, revisions, receipts, returns, bills, canSendCreditsToBooks, onCreditFiled, returnsBase, billsBase, shopOrdersBase,
+  onCancelLine, onAddCharge, onRemoveCharge, portal, newLink, onRevokeLink, onRevokeAllLinks, onApplyDate,
   shipments, despatchable, onRecordDespatch, onDeleteDespatch, despatchOpen, onDespatchOpenChange,
   documents, fromEmail, proformaWarnings, proformaWarningsAt, onPayProforma, onUnpayProforma, onSetProformaTerms,
   onFileDocument, onFileProof, onSaveSupplierRefs, onSaveProofPaidOn,
 }: OrderViewProps) {
+  // The column of buttons at the end of each line, when there is anything to
+  // put in it.
+  const lineActions = Boolean(onCancelLine || onRemoveCharge)
   const totals = {
     subtotal: order.subtotal,
     discountAmount: order.discountAmount,
@@ -252,7 +268,7 @@ export function OrderView({
                     <th style={thRight}>Invoiced</th>
                     <th style={thRight}>Cost</th>
                     <th style={thRight}>Line total</th>
-                    {onCancelLine && <th style={th} />}
+                    {lineActions && <th style={th} />}
                   </tr>
                 </thead>
                 <tbody>
@@ -282,10 +298,16 @@ export function OrderView({
                             </div>
                           )}
                           {Number(l.qtyCancelled) > 0 && <div style={muted}>{l.qtyCancelled} cancelled</div>}
+                          {l.isCharge && <div style={muted}>A charge, added after the order went out</div>}
+                          {Number(l.netCredited) > 0 && (
+                            <div style={muted}>
+                              <Money value={l.netCredited} currency={order.currency} /> credited back, before VAT
+                            </div>
+                          )}
                         </td>
                         <td style={td}>{l.supplierSku ?? '—'}</td>
                         <td style={tdRight}>{withUnit(l.qty, l.unit)}</td>
-                        {showArrivals && <td style={tdRight}>{l.qtyReceived}</td>}
+                        {showArrivals && <td style={tdRight}>{l.isCharge ? '—' : l.qtyReceived}</td>}
                         {showArrivals && <td style={tdRight}>{left > 0 ? left : '—'}</td>}
                         <td style={tdRight}>{l.qtyInvoiced}</td>
                         <td style={tdRight}>
@@ -294,15 +316,24 @@ export function OrderView({
                         <td style={tdRight}>
                           <Money value={l.lineTotal} currency={order.currency} />
                         </td>
-                        {onCancelLine && (
+                        {lineActions && (
                           <td style={td}>
-                            {left > 0 && (
+                            {onCancelLine && left > 0 && (
                               <button
                                 style={linkButton}
                                 onClick={() => onCancelLine(l.id)}
                                 title="The rest of this line is never coming"
                               >
                                 Give up on the rest
+                              </button>
+                            )}
+                            {onRemoveCharge && l.isCharge && Number(l.qtyInvoiced) === 0 && Number(l.netCredited) === 0 && (
+                              <button
+                                style={linkButton}
+                                onClick={() => onRemoveCharge(l.id)}
+                                title="Nothing has been invoiced or credited against it yet"
+                              >
+                                Take it off
                               </button>
                             )}
                           </td>
@@ -325,13 +356,14 @@ export function OrderView({
                         {c.negative && '−'}
                         <Money value={c.amount} currency={order.currency} />
                       </td>
-                      {onCancelLine && <td style={td} />}
+                      {lineActions && <td style={td} />}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
             <Totals totals={totals} currency={order.currency} />
+            {onAddCharge && <AddCharge defaultRate={highestTaxRate(order.lines)} onAdd={onAddCharge} />}
           </div>
 
           {(showDespatches || showDeliveries || showReturns) && (
@@ -493,6 +525,14 @@ export function OrderView({
                   )}
                 </div>
               )}
+
+              <CreditNotesCard
+                orderId={order.id}
+                orderNumber={order.number}
+                returnsBase={returnsBase}
+                canSendToBooks={canSendCreditsToBooks}
+                onFiled={order.sentAt ? onCreditFiled : null}
+              />
             </Section>
           )}
 

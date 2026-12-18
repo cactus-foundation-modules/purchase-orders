@@ -147,7 +147,7 @@ describe('decideFiling', () => {
     expect(decision).toMatchObject({ ok: true, kind: 'proforma', order: { id: 'o12' } })
   })
 
-  it('never files a credit note or an unknown document', () => {
+  it('never files a credit note or an unknown document on its own', () => {
     expect(decideFiling({ ...doc, kind: 'credit-note' }, ['acme'], orders(order()))).toMatchObject({
       ok: false,
       reason: expect.stringMatching(/credit note/i),
@@ -184,7 +184,10 @@ describe('decideFiling', () => {
     const invoice = { ...doc, kind: 'invoice', supplierRef: 'INV-1' }
     expect(decideFiling(invoice, ['acme'], orders(order({ status: 'DRAFT' })))).toMatchObject({ ok: false })
     expect(decideFiling(invoice, ['acme'], orders(order({ status: 'RECEIVED' })))).toMatchObject({ ok: true, kind: 'invoice' })
-    expect(decideFiling(invoice, ['acme'], orders(order({ status: 'PENDING_CLOSE' })))).toMatchObject({
+    // A second invoice on an order already fully invoiced: an extra charge.
+    expect(decideFiling(invoice, ['acme'], orders(order({ status: 'PENDING_CLOSE' })))).toMatchObject({ ok: true, kind: 'invoice' })
+    expect(decideFiling(invoice, ['acme'], orders(order({ status: 'CLOSED' })))).toMatchObject({ ok: false, reason: expect.stringMatching(/closed/) })
+    expect(decideFiling(doc, ['acme'], orders(order({ status: 'PENDING_CLOSE' })))).toMatchObject({
       ok: false,
       reason: expect.stringMatching(/fully invoiced/),
     })
@@ -226,6 +229,22 @@ describe('decideFiling', () => {
   it('applies the same rules to a person’s choice of kind', () => {
     expect(decideFiling({ ...doc, kind: 'credit-note' }, ['acme'], orders(order()), 'proforma')).toMatchObject({ ok: true })
     expect(decideFiling(doc, ['acme'], orders(order({ status: 'CANCELLED' })), 'acknowledgement')).toMatchObject({ ok: false })
+  })
+
+  it('files a credit note only when a person says that is what it is', () => {
+    const credit = { ...doc, kind: 'credit-note', supplierRef: 'CN-9' }
+    expect(decideFiling(credit, ['acme'], orders(order()))).toMatchObject({ ok: false })
+    expect(decideFiling(credit, ['acme'], orders(order()), 'credit-note')).toMatchObject({ ok: true, kind: 'credit-note' })
+    // Closed is fine for a credit: putting money right reopens nothing.
+    expect(decideFiling(credit, ['acme'], orders(order({ status: 'CLOSED' })), 'credit-note')).toMatchObject({ ok: true })
+    expect(decideFiling(credit, ['acme'], orders(order({ status: 'CANCELLED' })), 'credit-note')).toMatchObject({ ok: false })
+    expect(decideFiling(credit, ['acme'], orders(order({ status: 'DRAFT' })), 'credit-note')).toMatchObject({ ok: false })
+    expect(decideFiling({ ...credit, supplierRef: ' ' }, ['acme'], orders(order()), 'credit-note')).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/credit note number/),
+    })
+    // Still only on the sender's own orders.
+    expect(decideFiling(credit, ['acme'], orders(order({ supplierId: 'other' })), 'credit-note')).toMatchObject({ ok: false })
   })
 })
 
@@ -335,8 +354,9 @@ describe('wholeFileProblem', () => {
 })
 
 describe('startingKind', () => {
-  it('starts on nothing for a credit note, an unknown document, or an invoice somebody may not enter', () => {
-    expect(startingKind('credit-note', true)).toBe('')
+  it('starts on nothing for an unknown document, or an invoice or credit somebody may not enter', () => {
+    expect(startingKind('credit-note', true)).toBe('credit-note')
+    expect(startingKind('credit-note', false)).toBe('')
     expect(startingKind('unknown', true)).toBe('')
     expect(startingKind(null, true)).toBe('')
     expect(startingKind('invoice', false)).toBe('')

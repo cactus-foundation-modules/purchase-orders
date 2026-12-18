@@ -225,3 +225,21 @@ export function needsApproval(
   if (!config.approvalRequired) return false
   return Number(total) >= config.approvalThreshold
 }
+
+// A charge put on after the order went out - see lib/order-charges.ts. Here,
+// with the other "may this order be touched" rules, so the order screen can
+// ask without loading anything that talks to the database.
+/** The states an order can take a charge in: out with the supplier, or back
+ *  from them and not yet put to bed. A draft is edited instead; a closed order
+ *  is reopened first, so that closing it again is somebody's decision. */
+const CHARGEABLE: ReadonlyArray<PoStatus> = ['SENT', 'ACKNOWLEDGED', 'PART_RECEIVED', 'RECEIVED', 'PENDING_CLOSE', 'ON_HOLD']
+
+/** Why this order cannot take a charge, or null when it can. */
+export function chargeRefusal(status: PoStatus): string | null {
+  if (CHARGEABLE.includes(status)) return null
+  if (status === 'DRAFT' || status === 'AWAITING_APPROVAL' || status === 'APPROVED') {
+    return 'This order has not gone out yet - edit it and add the line instead.'
+  }
+  if (status === 'CLOSED') return 'This order is closed. Reopen it first, then add the charge.'
+  return `An order that is ${status.toLowerCase().replace(/_/g, ' ')} cannot take a charge.`
+}

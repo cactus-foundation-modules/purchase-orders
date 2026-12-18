@@ -99,17 +99,24 @@ export type PoBillVoidedPayload = {
   description: string
 }
 
-/** What this module hands over when a supplier credits goods sent back.
+/** What this module hands over when a supplier credits something: goods sent
+ *  back (a return), or a credit note of their own for anything else.
  *
  *  Every figure is a POSITIVE magnitude: what was credited, not a negative
  *  purchase. The recorder negates. */
 export type PoBillCreditedPayload = {
   source: 'purchase-orders'
-  returnId: string
-  /** This module's own returns-note number, unique across the site. */
+  /** The return it settles. Absent for a credit note on its own. */
+  returnId?: string
+  /** The credit note it is, where it is one on its own rather than a return. */
+  creditNoteId?: string
+  /** The number the books file it under, unique across the site: our own
+   *  returns-note number, or their credit note number with our order number
+   *  beside it (lib/credit-note-figures.ts). The books dedupe on this. */
   returnNumber: string
-  orderId: string
-  orderNumber: string
+  /** Null only for a credit note whose order has since been deleted. */
+  orderId: string | null
+  orderNumber: string | null
   /** The posted bill this credits, where there is exactly one and it is in the
    *  books. Null is ordinary: goods often go back before the invoice arrives,
    *  and a credit against nothing is still a real reduction of expenditure. */

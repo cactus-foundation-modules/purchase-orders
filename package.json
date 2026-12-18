@@ -1,6 +1,6 @@
 {
   "name": "cactus-module-purchase-orders",
-  "version": "0.1.75",
+  "version": "0.1.76",
   "description": "Purchase Orders module for Cactus",
   "license": "MIT",
   "private": true

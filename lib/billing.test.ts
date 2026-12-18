@@ -60,6 +60,7 @@ function billable(over: Partial<PoBillableLine> = {}): PoBillableLine {
     qtyCancelled: '0',
     qtyReceived: '10',
     qtyInvoiced: '0',
+    isCharge: false,
     ...over,
   }
 }

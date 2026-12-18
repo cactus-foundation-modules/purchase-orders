@@ -177,15 +177,17 @@ export function isPdfAttachment(attachment: { mimeType: string; filename: string
 // May this document be filed, and where?
 // ---------------------------------------------------------------------------
 
-/** The three kinds of document that are ever filed. A credit note and an
- *  unknown document never are, by rule. */
-export const FILEABLE_KINDS = ['proforma', 'acknowledgement', 'invoice'] as const
+/** The kinds of document that are ever filed. The first three can be filed by
+ *  the half-hourly job; a credit note only ever by a person, from the Paperwork
+ *  list (see decideFiling). An unknown document never is. */
+export const FILEABLE_KINDS = ['proforma', 'acknowledgement', 'invoice', 'credit-note'] as const
 export type FileableKind = (typeof FILEABLE_KINDS)[number]
 
 export const KIND_NAMES: Record<FileableKind, string> = {
   proforma: 'proforma',
   acknowledgement: 'acknowledgement',
   invoice: 'invoice',
+  'credit-note': 'credit note',
 }
 
 /** What was read off one document in a file. */
@@ -216,13 +218,18 @@ export type FilingDecision =
 
 /** The order states each kind of paperwork makes sense in. A proforma or an
  *  acknowledgement answers an order that has been SENT; an invoice can follow
- *  it all the way to delivery. Nothing is filed on a draft (they have not been
- *  sent it), a cancelled order, or one somebody has already closed. The
+ *  it all the way to delivery, and on past it to an order already fully
+ *  invoiced - suppliers do send a second invoice for an extra charge, and it
+ *  then sits on the order as a bill for somebody to read before it is closed.
+ *  A credit note can arrive at any point after the order went out, closed
+ *  included: putting money right does not reopen anything. Nothing is filed on
+ *  a draft (they have not been sent it) or a cancelled order. The
  *  acknowledgement's list is the one the supplier's own link accepts it in. */
 export const STATES_FOR: Record<FileableKind, readonly PoStatus[]> = {
   proforma: ['SENT', 'ACKNOWLEDGED', 'ON_HOLD'],
   acknowledgement: ['SENT', 'ACKNOWLEDGED', 'PART_RECEIVED', 'ON_HOLD'],
-  invoice: ['SENT', 'ACKNOWLEDGED', 'PART_RECEIVED', 'RECEIVED', 'ON_HOLD'],
+  invoice: ['SENT', 'ACKNOWLEDGED', 'PART_RECEIVED', 'RECEIVED', 'PENDING_CLOSE', 'ON_HOLD'],
+  'credit-note': ['SENT', 'ACKNOWLEDGED', 'PART_RECEIVED', 'RECEIVED', 'PENDING_CLOSE', 'CLOSED', 'ON_HOLD'],
 }
 
 /** Said wherever a proforma arrives for an order whose proforma is paid. */
@@ -261,7 +268,8 @@ function wrongStateReason(kind: FileableKind, order: FilingOrder): string {
  *
  * `forcedKind` is a person's choice on the Paperwork list, and replaces what
  * was read: the same rules then apply to it, so choosing by hand cannot file a
- * proforma on a cancelled order any more than the machine can.
+ * proforma on a cancelled order any more than the machine can. A credit note
+ * is filed only this way: the machine never files one on its own.
  */
 export function decideFiling(
   doc: InboundDocument,
@@ -270,7 +278,7 @@ export function decideFiling(
   forcedKind: FileableKind | null = null,
 ): FilingDecision {
   const kind = forcedKind ?? doc.kind
-  if (kind === 'credit-note') {
+  if (kind === 'credit-note' && forcedKind !== 'credit-note') {
     return { ok: false, reason: 'This is a credit note. Credit notes are always left for a person to file.' }
   }
   if (!(FILEABLE_KINDS as readonly string[]).includes(kind)) {
@@ -310,6 +318,9 @@ export function decideFiling(
   }
   if (fileable === 'invoice' && !(doc.supplierRef ?? '').trim()) {
     return { ok: false, reason: 'No invoice number could be read off it, and a bill cannot be filed without one.' }
+  }
+  if (fileable === 'credit-note' && !(doc.supplierRef ?? '').trim()) {
+    return { ok: false, reason: 'Put in their credit note number: a credit cannot be filed without one.' }
   }
   return { ok: true, kind: fileable, order }
 }
@@ -456,13 +467,13 @@ export function absoluteAmount(total: string | null): string | null {
 /**
  * What the Paperwork list's "what is it?" picker starts on: what was read off
  * the document, and only when that is a kind this person may file. A credit
- * note or an unknown document starts on nothing - one click away from "a draft
- * bill for everything left" is not a default anybody should be handed - and so
- * does an invoice for somebody who may not enter bills.
+ * document starts on nothing - one click away from "a draft bill for
+ * everything left" is not a default anybody should be handed - and so does an
+ * invoice or a credit note for somebody who may not enter bills.
  */
 export function startingKind(kind: string | null, canFileInvoices: boolean): FileableKind | '' {
   if (kind === 'proforma' || kind === 'acknowledgement') return kind
-  if (kind === 'invoice' && canFileInvoices) return 'invoice'
+  if ((kind === 'invoice' || kind === 'credit-note') && canFileInvoices) return kind
   return ''
 }
 

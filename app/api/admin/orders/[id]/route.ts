@@ -105,7 +105,13 @@ export async function PUT(request: NextRequest, { params }: Params) {
   // over lines already in hand, and the alternative is a 500 on somebody's live
   // order the week receiving ships.
   const settled = existing.lines.filter(
-    (line) => Number(line.qtyReceived) > 0 || Number(line.qtyInvoiced) > 0 || Number(line.qtyReturned) > 0,
+    // A charge line counts as received the moment it exists (lib/progress.ts),
+    // which is not a delivery: only its invoicing or a credit pins it.
+    (line) =>
+      (!line.isCharge && Number(line.qtyReceived) > 0) ||
+      Number(line.qtyInvoiced) > 0 ||
+      Number(line.qtyReturned) > 0 ||
+      Number(line.netCredited) > 0,
   )
   if (mode === 'amend' && settled.length > 0) {
     return errorResponse(

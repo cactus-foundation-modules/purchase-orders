@@ -378,9 +378,10 @@ suite('filing supplier paperwork from email, against a real Postgres', () => {
     const nopo = items.find((i) => i.attachmentId === 'a-nopo')!
     const credit = items.find((i) => i.attachmentId === 'a-credit')!
 
-    // The rules still hold for a person: nothing goes on a PENDING_CLOSE order.
+    // The rules still hold for a person: an order with nothing left to invoice
+    // takes a second invoice only for a charge somebody has put on it.
     const refused = await mod.run.fileManually(credit.id, { orderId: ids.po14!, kind: 'invoice', ref: 'CN-55' }, 'user-1', deps)
-    expect(refused).toMatchObject({ ok: false, reason: expect.stringMatching(/fully invoiced/) })
+    expect(refused).toMatchObject({ ok: false, reason: expect.stringMatching(/already been invoiced.*add the charge to the order/) })
 
     const done = await mod.run.fileManually(nopo.id, { orderId: ids.po16!, kind: 'invoice', ref: null }, 'user-1', deps)
     expect(done).toEqual({ ok: true, orderNumber: 'PO-00016' })
@@ -922,6 +923,324 @@ suite('filing supplier paperwork from email, against a real Postgres', () => {
     // order does not move it.
     expect((await mod.db.getOrder(ids.po15!))?.status).toBe('ACKNOWLEDGED')
     expect(await mod.settle.settleOrder(ids.po15!, 'user-1')).toBeNull()
+  })
+
+  it('files a second invoice for an extra charge on an order already fully invoiced', async () => {
+    expect((await mod.db.getOrder(ids.po14!))?.status).toBe('PENDING_CLOSE')
+    await queueOne('m-extra', 'a-extra', 'INV-14002.pdf', 'media-extra', buildPdf([invoicePage('INV-14002', 'PO-00014', '30.00')], { encrypt: true }))
+    await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-extra', deps })
+    const waiting = await row('a-extra', 1)
+    // The machine never invents what an extra charge was for.
+    expect(waiting!.outcome).toBe('NEEDS_EYES')
+    expect(waiting!.reason).toMatch(/already been invoiced.*add the charge to the order/)
+    const before = (await mod.db.getOrder(ids.po14!))!
+
+    const item = (await mod.run.listPaperwork()).find((i) => i.attachmentId === 'a-extra')!
+    expect(item.choices.map((c) => c.number)).toContain('PO-00014')
+
+    // Half a description is refused before anything is written.
+    const vague = await mod.run.fileManually(
+      item.id,
+      { orderId: ids.po14!, kind: 'invoice', ref: 'INV-14002', lines: { ticks: [], withCharges: false, extra: { description: ' ', net: '25', taxRatePercent: '20' } } },
+      'user-1',
+      deps,
+    )
+    expect(vague).toMatchObject({ ok: false, reason: expect.stringMatching(/what the extra charge is for/) })
+
+    const done = await mod.run.fileManually(
+      item.id,
+      {
+        orderId: ids.po14!,
+        kind: 'invoice',
+        ref: 'INV-14002',
+        lines: { ticks: [], withCharges: false, extra: { description: 'Delivery', net: '25.00', taxRatePercent: '20' } },
+      },
+      'user-1',
+      deps,
+    )
+    expect(done).toEqual({ ok: true, orderNumber: 'PO-00014' })
+
+    // The charge went on the ORDER, as a line of its own, and the order's
+    // total rose by it.
+    const after = (await mod.db.getOrder(ids.po14!))!
+    const charge = after.lines.find((l) => l.isCharge)!
+    expect(charge).toMatchObject({ description: 'Delivery', isCharge: true, qtyInvoiced: '1' })
+    expect(Number(after.total) - Number(before.total)).toBeCloseTo(30, 2)
+
+    const bills = await mod.bills.listBillsForOrder(ids.po14!)
+    const extra = bills.find((b) => b.supplierInvoiceNumber === 'INV-14002')!
+    expect(extra.status).toBe('DRAFT')
+    expect(Number(extra.total)).toBe(30)
+    const bill = await mod.bills.getBill(extra.id)
+    expect(bill!.lines).toHaveLength(1)
+    // Against the charge line, so the check against the order has nothing to say.
+    expect(bill!.lines[0]).toMatchObject({ orderLineId: charge.id, description: 'Delivery' })
+    expect(bill!.matchStatus).toBe('MATCHED')
+    // Still waiting for somebody to read the bills and close it: never reopened
+    // in between for a charge that was invoiced in the same breath.
+    expect((await mod.db.getOrder(ids.po14!))?.status).toBe('PENDING_CLOSE')
+    const history = await sql(`SELECT "action" FROM "po_audit_log" WHERE "entity_id" = $1 AND "action" = 'order.reopened'`, ids.po14)
+    expect(history).toHaveLength(0)
+    const filedRow = await row('a-extra', 1)
+    expect(filedRow!.outcome).toBe('FILED')
+    expect(filedRow!.flag).toMatch(/Delivery, £25\.00 before VAT was added to PO-00014 as a charge/)
+
+    // Invoiced, so it cannot be taken off.
+    const charges = await import('@/modules/purchase-orders/lib/order-charges')
+    expect(await charges.removeChargeLine(ids.po14!, charge.id, 'user-1')).toMatchObject({ ok: false, reason: expect.stringMatching(/on an invoice already/) })
+  })
+
+  it('puts a charge on an order by hand, files its invoice against it, and takes an uninvoiced one back off', async () => {
+    const charges = await import('@/modules/purchase-orders/lib/order-charges')
+    const before = (await mod.db.getOrder(ids.po14!))!
+    expect(before.status).toBe('PENDING_CLOSE')
+
+    // A draft is edited instead; nonsense is refused.
+    expect(await charges.addChargeLine(ids.po14!, { description: 'Pallet', net: '0', taxRatePercent: '20' }, 'user-1')).toMatchObject({ ok: false })
+
+    // On it goes, and an order that was waiting to close has something to
+    // invoice again, so it goes back to received.
+    const added = await charges.addChargeLine(ids.po14!, { description: 'Pallet charge', net: '10.00', taxRatePercent: '20' }, 'user-1', 'Their invoice INV-14003.')
+    expect(added).toMatchObject({ ok: true, reopenedTo: 'RECEIVED' })
+    const withCharge = (await mod.db.getOrder(ids.po14!))!
+    expect(withCharge.status).toBe('RECEIVED')
+    expect(Number(withCharge.total) - Number(before.total)).toBeCloseTo(12, 2)
+    const pallet = withCharge.lines.find((l) => l.description === 'Pallet charge')!
+    // Nothing to deliver: counted as here, never as still due.
+    expect(pallet).toMatchObject({ isCharge: true, qtyReceived: '1', qtyInvoiced: '0' })
+
+    // Their invoice for it arrives, and the machine files it unaided: the
+    // charge is all that is left to invoice, and their total agrees.
+    await queueOne('m-pallet', 'a-pallet', 'INV-14003.pdf', 'media-pallet', buildPdf([invoicePage('INV-14003', 'PO-00014', '12.00')], { encrypt: true }))
+    await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-pallet', deps })
+    expect((await row('a-pallet', 1))!.outcome).toBe('FILED')
+    const filed14 = (await mod.db.getOrder(ids.po14!))!
+    expect(filed14.lines.find((l) => l.id === pallet.id)!.qtyInvoiced).toBe('1')
+    expect(filed14.status).toBe('PENDING_CLOSE')
+
+    // One put on by mistake comes back off, and the total with it.
+    const oops = await charges.addChargeLine(ids.po14!, { description: 'Mistake', net: '5', taxRatePercent: '20' }, 'user-1')
+    expect(oops.ok).toBe(true)
+    if (!oops.ok) return
+    expect(await charges.removeChargeLine(ids.po14!, oops.lineId, 'user-1')).toMatchObject({ ok: true })
+    const tidy = (await mod.db.getOrder(ids.po14!))!
+    expect(tidy.total).toBe(filed14.total)
+    expect(tidy.lines.some((l) => l.id === oops.lineId)).toBe(false)
+    // Only a charge comes off this way.
+    expect(await charges.removeChargeLine(ids.po14!, tidy.lines.find((l) => !l.isCharge)!.id, 'user-1')).toMatchObject({ ok: false })
+  })
+
+  it('files a credit note by hand: on its own for the books, or as the credit a return was waiting for', async () => {
+    const credits = await import('@/modules/purchase-orders/lib/credit-notes')
+    const reports = await import('@/modules/purchase-orders/lib/reports')
+
+    // One on its own: they overcharged on carriage.
+    await queueOne('m-cn1', 'a-cn1', 'CN-7001.pdf', 'media-cn1', buildPdf([creditNotePage('CN-7001', 'PO-00014', '-36.00')], { encrypt: true }))
+    await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-cn1', deps })
+    expect((await row('a-cn1', 1))!.outcome).toBe('NEEDS_EYES')
+    const first = (await mod.run.listPaperwork()).find((i) => i.attachmentId === 'a-cn1')!
+
+    // No figures, no credit.
+    expect(
+      await mod.run.fileManually(first.id, { orderId: ids.po14!, kind: 'credit-note', ref: 'CN-7001' }, 'user-1', deps),
+    ).toMatchObject({ ok: false, reason: expect.stringMatching(/person to file/) })
+
+    const filedOne = await mod.run.fileManually(
+      first.id,
+      {
+        orderId: ids.po14!,
+        kind: 'credit-note',
+        ref: 'CN-7001',
+        credit: {
+          lines: [{ orderLineId: null, description: 'Overcharged on carriage', qty: null, net: '30.00', taxRatePercent: '20' }],
+          returnId: null,
+          reason: 'Overcharged on carriage',
+        },
+      },
+      'user-1',
+      deps,
+    )
+    expect(filedOne).toEqual({ ok: true, orderNumber: 'PO-00014' })
+    let notes = await credits.listCreditNotesForOrder(ids.po14!)
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toMatchObject({ supplierCreditNumber: 'CN-7001', netAmount: '30', taxAmount: '6', total: '36', returnId: null })
+    expect(notes[0]!.lines).toMatchObject([{ orderLineId: null, description: 'Overcharged on carriage', netAmount: '30', taxAmount: '6' }])
+    expect(Number(notes[0]!.netAmount)).toBe(30)
+    // No bookkeeping module in this database: said so, and not marked as in the books.
+    expect(notes[0]!.posted).toBe(false)
+    expect(JSON.stringify(notes[0]!.booksOutcome)).toMatch(/no bookkeeping module/)
+    const stored = await credits.getCreditNote(notes[0]!.id)
+    expect(stored!.booksNumber).toBe('CN-7001 (PO-00014)')
+    expect(stored!.orderNumber).toBe('PO-00014')
+    const filedRow = await row('a-cn1', 1)
+    expect(filedRow!.outcome).toBe('FILED')
+    expect(filedRow!.filed_as).toBe('credit-note')
+    expect(filed.find((f) => f.id === filedRow!.filed_media_id)?.kind).toBe('credit-note')
+    expect(await mod.mediaUsage.purchaseOrdersMediaUsageProvider()).toContain(stored!.attachmentMediaId)
+
+    // The same credit note again: refused by name, nothing written.
+    await queueOne('m-cn1b', 'a-cn1b', 'CN-7001-copy.pdf', 'media-cn1b', buildPdf([creditNotePage('cn-7001', 'PO-00014', '-36.00')], { encrypt: true }))
+    await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-cn1b', deps })
+    const copy = (await mod.run.listPaperwork()).find((i) => i.attachmentId === 'a-cn1b')!
+    expect(
+      await mod.run.fileManually(
+        copy.id,
+        {
+          orderId: ids.po14!,
+          kind: 'credit-note',
+          ref: 'cn-7001',
+          credit: { lines: [{ orderLineId: null, description: 'Again', qty: null, net: '30', taxRatePercent: '20' }], returnId: null, reason: null },
+        },
+        'user-1',
+        deps,
+      ),
+    ).toMatchObject({ ok: false, reason: expect.stringMatching(/already filed, on PO-00014/) })
+
+    // A return on the order waiting for its credit.
+    const ret = await sql<{ id: string }>(
+      `INSERT INTO "po_returns" ("number", "order_id", "supplier_id", "status", "credit_expected", "currency")
+       VALUES ('RTN-14', $1, $2, 'CREDIT_EXPECTED', 48.00, 'GBP') RETURNING "id"`,
+      ids.po14, ids.acme,
+    )
+    const returnId = ret[0]!.id
+    expect((await credits.returnsAwaitingCredit(ids.po14!)).map((r) => r.number)).toEqual(['RTN-14'])
+
+    await queueOne('m-cn2', 'a-cn2', 'CN-7002.pdf', 'media-cn2', buildPdf([creditNotePage('CN-7002', 'PO-00014', '-48.00')], { encrypt: true }))
+    await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-cn2', deps })
+    const second = (await mod.run.listPaperwork()).find((i) => i.attachmentId === 'a-cn2')!
+    const goods = (await mod.db.getOrder(ids.po14!))!.lines.find((l) => !l.isCharge)!
+    // A line from some other order is refused, and nothing is written.
+    const elsewhere = (await mod.db.getOrder(ids.po15!))!.lines[0]!
+    expect(
+      await mod.run.fileManually(
+        second.id,
+        {
+          orderId: ids.po14!,
+          kind: 'credit-note',
+          ref: 'CN-7002',
+          credit: { lines: [{ orderLineId: elsewhere.id, description: 'x', qty: '1', net: '40', taxRatePercent: '20' }], returnId, reason: null },
+        },
+        'user-1',
+        deps,
+      ),
+    ).toMatchObject({ ok: false, reason: expect.stringMatching(/not on PO-00014/) })
+    // Against the goods that went back: the order's own description and VAT
+    // rate, whatever the screen sent.
+    const filedTwo = await mod.run.fileManually(
+      second.id,
+      {
+        orderId: ids.po14!,
+        kind: 'credit-note',
+        ref: 'CN-7002',
+        credit: { lines: [{ orderLineId: goods.id, description: 'typed', qty: '1', net: '40.00', taxRatePercent: '0' }], returnId, reason: null },
+      },
+      'user-1',
+      deps,
+    )
+    expect(filedTwo).toEqual({ ok: true, orderNumber: 'PO-00014' })
+    const settled = await sql(`SELECT "status", "credit_received", "credit_ref" FROM "po_returns" WHERE "id" = $1`, returnId)
+    expect(settled[0]).toMatchObject({ status: 'CREDITED', credit_ref: 'CN-7002' })
+    expect(Number(settled[0]!.credit_received)).toBe(48)
+    expect(await credits.returnsAwaitingCredit(ids.po14!)).toEqual([])
+    notes = await credits.listCreditNotesForOrder(ids.po14!)
+    const forReturn = notes.find((n) => n.supplierCreditNumber === 'CN-7002')!
+    expect(forReturn).toMatchObject({ returnId, returnNumber: 'RTN-14', posted: false, total: '48' })
+    expect(forReturn.lines).toMatchObject([{ orderLineId: goods.id, description: goods.description, qty: '1', netAmount: '40', taxRatePercent: '20' }])
+    // The order shows the money back against the line.
+    expect((await mod.db.getOrder(ids.po14!))!.lines.find((l) => l.id === goods.id)!.netCredited).toBe('40')
+    // The return sends that one to the books, never the credit note as well.
+    const { sendCreditNoteToBooks } = await import('@/modules/purchase-orders/lib/book-handoff')
+    expect((await sendCreditNoteToBooks(forReturn.id)).outcome.message).toMatch(/credit for return RTN-14/)
+
+    // A third naming the same return: it is not waiting any more.
+    await queueOne('m-cn3', 'a-cn3', 'CN-7003.pdf', 'media-cn3', buildPdf([creditNotePage('CN-7003', 'PO-00014', '-48.00')], { encrypt: true }))
+    await mod.run.runInboundQueue({ deadline: farOff(), messageId: 'm-cn3', deps })
+    const third = (await mod.run.listPaperwork()).find((i) => i.attachmentId === 'a-cn3')!
+    expect(
+      await mod.run.fileManually(
+        third.id,
+        {
+          orderId: ids.po14!,
+          kind: 'credit-note',
+          ref: 'CN-7003',
+          credit: { lines: [{ orderLineId: null, description: 'Return', qty: null, net: '40', taxRatePercent: '20' }], returnId, reason: null },
+        },
+        'user-1',
+        deps,
+      ),
+    ).toMatchObject({ ok: false, reason: expect.stringMatching(/not waiting for a credit any more/) })
+    expect(await credits.creditNoteByNumber(ids.acme!, 'CN-7003')).toBeNull()
+
+    // Spend: the credit on its own counts, net; the return's paperwork is not
+    // counted a second time beside the return (whose own lines come to nothing
+    // here, so the whole of the credit is CN-7001's 30.00).
+    const report = await reports.buildReports({ from: '2020-01-01', to: '2030-12-31' })
+    const acme = report.spend.bySupplier.find((s) => s.supplierId === ids.acme)!
+    expect(acme.credited).toBe('30.00')
+  })
+
+  it('enters a credit note that came by post straight on the order, with the same checks as an emailed one', async () => {
+    const credits = await import('@/modules/purchase-orders/lib/credit-notes')
+    const { fileCreditOnOrder } = await import('@/modules/purchase-orders/lib/credit-note-filing')
+    const order = (await mod.db.getOrder(ids.po15!))!
+    const lamp = order.lines[0]!
+    const base = {
+      order,
+      number: 'POST-801',
+      creditDate: '2026-12-01',
+      statedTotal: null,
+      credit: {
+        lines: [{ orderLineId: lamp.id, description: 'typed', qty: '1', net: '25.00', taxRatePercent: '0' }],
+        returnId: null,
+        reason: 'Scratched',
+      },
+      userId: 'user-1',
+      source: 'ADMIN' as const,
+      attachmentNote: null,
+      describe: (what: string) => `${what}, entered on the order.`,
+      auditEvent: 'order.credit_note_entered',
+      auditExtra: {},
+    }
+
+    // The file cannot be kept: nothing is filed at all.
+    expect(
+      await fileCreditOnOrder({ ...base, store: async () => ({ ok: false, reason: 'No storage today.' }) }),
+    ).toEqual({ ok: false, reason: 'No storage today.' })
+    expect(await credits.creditNoteByNumber(ids.acme!, 'POST-801')).toBeNull()
+
+    // No number, no credit; and the store is never reached.
+    let stored = 0
+    const store = async () => {
+      stored += 1
+      return { ok: true as const, mediaId: null, lost: null }
+    }
+    expect(await fileCreditOnOrder({ ...base, number: '  ', store })).toMatchObject({ ok: false, reason: expect.stringMatching(/credit note number/) })
+    expect(stored).toBe(0)
+
+    // Filed against the lamp, as the order has it, and checked against their
+    // printed total, which it does not match.
+    const filed = await fileCreditOnOrder({ ...base, statedTotal: '40.00', store })
+    expect(filed).toMatchObject({ ok: true, total: '30.00', mediaId: null, alert: true })
+    expect(filed.ok && filed.flag).toMatch(/come to £30\.00, but their credit note says £40\.00/)
+    expect(stored).toBe(1)
+    const note = (await credits.listCreditNotesForOrder(ids.po15!)).find((n) => n.supplierCreditNumber === 'POST-801')!
+    expect(note).toMatchObject({ netAmount: '25', taxAmount: '5', total: '30', statedTotal: '40', reason: 'Scratched', file: null })
+    expect(note.lines).toMatchObject([{ orderLineId: lamp.id, description: 'Lamp', qty: '1', netAmount: '25', taxRatePercent: '20' }])
+    const source = await sql<{ source: string }>(`SELECT "source" FROM "po_credit_notes" WHERE "id" = $1`, note.id)
+    expect(source[0]!.source).toBe('ADMIN')
+    expect((await mod.db.getOrder(ids.po15!))!.lines[0]!.netCredited).toBe('25')
+    const audit = await sql<{ detail: Record<string, unknown> }>(
+      `SELECT "detail" FROM "po_audit_log" WHERE "entity_id" = $1 AND "action" = 'order.credit_note_entered'`,
+      ids.po15,
+    )
+    expect(audit[0]!.detail.note).toBe('Their credit note POST-801 for £30.00 filed, entered on the order.')
+
+    // The same number again, by either door: refused by name.
+    expect(await fileCreditOnOrder({ ...base, number: 'post-801', store })).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/already filed, on PO-00015/),
+    })
+    expect(stored).toBe(1)
   })
 
   it('writes one bill however many runs take the queue at once', async () => {

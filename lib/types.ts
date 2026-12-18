@@ -174,10 +174,15 @@ export type PoOrderLine = {
    *  off a shop order. A plain id and never a foreign key: shop's tables belong
    *  to another module, and this module holds no key into one. */
   sourceOrderItemId: string | null
+  /** A charge put on after the order went out - delivery, a surcharge - with
+   *  nothing to deliver. See 022. */
+  isCharge: boolean
   /** Derived, never stored - see lib/progress.ts. */
   qtyReceived: string
   qtyInvoiced: string
   qtyReturned: string
+  /** What credit notes have given back on this line, before VAT. */
+  netCredited: string
 }
 
 export type PoOrderSummary = {
@@ -789,6 +794,8 @@ export type PoBillableLine = {
   qtyReceived: string
   /** Across every other bill. This bill's own lines are never in here. */
   qtyInvoiced: string
+  /** A charge put on after the order went out (022). */
+  isCharge: boolean
 }
 
 /** The order the bill screen is billing against, and its lines. */
@@ -1239,4 +1246,75 @@ export type PoCatalogueImportPreview = {
    *  when the import is applied, so a list fetched again cannot have changed
    *  underneath somebody between reading and agreeing. */
   fingerprint: string
+}
+
+// ---------------------------------------------------------------------------
+// A supplier's credit note
+// ---------------------------------------------------------------------------
+
+/** One credit note filed on an order, as the order screen lists it. */
+export type PoCreditNote = {
+  id: string
+  orderId: string | null
+  supplierId: string
+  /** Set where it is the credit a return was waiting for: the return carried
+   *  the money to the books, and this is its paperwork. */
+  returnId: string | null
+  returnNumber: string | null
+  supplierCreditNumber: string
+  creditDate: string
+  currency: string
+  netAmount: string
+  taxAmount: string
+  total: string
+  reason: string | null
+  /** The books took it. Never true for one that settled a return: the return's
+   *  own entry is the one in the books. */
+  posted: boolean
+  booksOutcome: unknown
+  file: { url: string; originalName: string | null } | null
+  createdAt: string
+  /** What it gives money back for, line by line. */
+  lines: PoCreditNoteLine[]
+  /** Their total as read off the document, where it was. */
+  statedTotal: string | null
+}
+
+/** One thing a credit note gives money back for: a line of the order, or
+ *  something not on it (`orderLineId` null). */
+export type PoCreditNoteLine = {
+  id: string
+  orderLineId: string | null
+  description: string
+  qty: string | null
+  netAmount: string
+  taxRatePercent: string
+  taxAmount: string
+}
+
+/** A line of an order as the credit note form offers it: what it cost, and
+ *  what has been invoiced, returned and credited against it already. */
+export type PoCreditableLine = {
+  id: string
+  description: string
+  supplierSku: string | null
+  qty: string
+  qtyCancelled: string
+  qtyInvoiced: string
+  qtyReturned: string
+  /** Net, before VAT. */
+  lineTotal: string
+  taxRatePercent: string
+  netCredited: string
+  isCharge: boolean
+}
+
+/** A return on an order still waiting for its credit, offered when a credit
+ *  note is filed so the one can settle the other. */
+export type PoReturnAwaitingCredit = {
+  id: string
+  number: string
+  creditExpected: string
+  creditReceived: string
+  currency: string
 }

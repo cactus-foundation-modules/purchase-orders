@@ -276,6 +276,9 @@ CREATE TABLE IF NOT EXISTS "po_order_lines" (
     "service_name"         TEXT,
     "service_cost"         NUMERIC(12,4),
     "source_order_item_id" TEXT,
+    -- A charge put on after the order went out (022): nothing to deliver, so
+    -- every count of what has arrived treats it as here already.
+    "is_charge"            BOOLEAN NOT NULL DEFAULT false,
     "created_at"           TIMESTAMPTZ NOT NULL DEFAULT now(),
     "updated_at"           TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT "po_order_lines_pkey" PRIMARY KEY ("id"),
@@ -713,6 +716,72 @@ CREATE INDEX IF NOT EXISTS "po_inbound_documents_needs_eyes_idx"
 CREATE INDEX IF NOT EXISTS "po_inbound_documents_unreported_idx"
     ON "po_inbound_documents" ("created_at")
     WHERE "reported_at" IS NULL AND ("outcome" = 'NEEDS_EYES' OR "flag_alert");
+
+-- ---------------------------------------------------------------------------
+-- A supplier's credit note, and the lines of the order it credits (022). Where
+-- it is the credit a return was waiting for, return_id says so and the return
+-- carries the money to the books; this row is then the paperwork, not a second
+-- credit.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS "po_credit_notes" (
+    "id"                      TEXT        NOT NULL DEFAULT gen_random_uuid()::text,
+    "order_id"                TEXT,
+    "supplier_id"             TEXT        NOT NULL,
+    "return_id"               TEXT,
+    "supplier_credit_number"  TEXT        NOT NULL,
+    "books_number"            TEXT        NOT NULL,
+    "credit_date"             DATE        NOT NULL,
+    "currency"                TEXT        NOT NULL DEFAULT 'GBP',
+    "fx_rate"                 NUMERIC(18,8) NOT NULL DEFAULT 1,
+    "net_amount"              NUMERIC(12,2) NOT NULL DEFAULT 0,
+    "tax_amount"              NUMERIC(12,2) NOT NULL DEFAULT 0,
+    "total"                   NUMERIC(12,2) NOT NULL DEFAULT 0,
+    "stated_total"            NUMERIC(12,2),
+    "reason"                  TEXT,
+    "source"                  TEXT        NOT NULL DEFAULT 'ADMIN',
+    "posted"                  BOOLEAN     NOT NULL DEFAULT false,
+    "posted_at"               TIMESTAMPTZ,
+    "books_outcome"           JSONB       NOT NULL DEFAULT '{}',
+    "attachment_media_id"     TEXT,
+    "attachment_note"         TEXT,
+    "created_by_user_id"      TEXT,
+    "created_at"              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    "updated_at"              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT "po_credit_notes_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "po_credit_notes_source_check" CHECK ("source" IN ('ADMIN','INBOX')),
+    CONSTRAINT "po_credit_notes_total_check" CHECK ("total" > 0),
+    CONSTRAINT "po_credit_notes_order_fk" FOREIGN KEY ("order_id") REFERENCES "po_orders" ("id") ON DELETE SET NULL,
+    CONSTRAINT "po_credit_notes_supplier_fk" FOREIGN KEY ("supplier_id") REFERENCES "po_suppliers" ("id") ON DELETE RESTRICT,
+    CONSTRAINT "po_credit_notes_return_fk" FOREIGN KEY ("return_id") REFERENCES "po_returns" ("id") ON DELETE SET NULL
+);
+-- One supplier cannot credit the same note twice, however they capitalise it.
+CREATE UNIQUE INDEX IF NOT EXISTS "po_credit_notes_supplier_number_unique"
+    ON "po_credit_notes" ("supplier_id", lower("supplier_credit_number"));
+CREATE INDEX IF NOT EXISTS "po_credit_notes_order_idx" ON "po_credit_notes" ("order_id");
+
+-- What a credit note credits. `order_line_id` is the line of the order it is
+-- against, null for something that is not on the order. `qty` is how many of
+-- that line, where the credit is for a number of them, and null where it is
+-- for money alone (a price put right). `net_amount` is the money, before VAT,
+-- at the line's own rate.
+CREATE TABLE IF NOT EXISTS "po_credit_note_lines" (
+    "id"                TEXT          NOT NULL DEFAULT gen_random_uuid()::text,
+    "credit_note_id"    TEXT          NOT NULL,
+    "order_line_id"     TEXT,
+    "position"          INTEGER       NOT NULL DEFAULT 0,
+    "description"       TEXT          NOT NULL,
+    "qty"               NUMERIC(12,3),
+    "net_amount"        NUMERIC(12,2) NOT NULL,
+    "tax_rate_percent"  NUMERIC(5,2)  NOT NULL DEFAULT 0,
+    "tax_amount"        NUMERIC(12,2) NOT NULL DEFAULT 0,
+    "created_at"        TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    CONSTRAINT "po_credit_note_lines_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "po_credit_note_lines_net_check" CHECK ("net_amount" > 0),
+    CONSTRAINT "po_credit_note_lines_note_fk" FOREIGN KEY ("credit_note_id") REFERENCES "po_credit_notes" ("id") ON DELETE CASCADE,
+    CONSTRAINT "po_credit_note_lines_order_line_fk" FOREIGN KEY ("order_line_id") REFERENCES "po_order_lines" ("id") ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS "po_credit_note_lines_note_idx" ON "po_credit_note_lines" ("credit_note_id");
+CREATE INDEX IF NOT EXISTS "po_credit_note_lines_order_line_idx" ON "po_credit_note_lines" ("order_line_id");
 
 -- ---------------------------------------------------------------------------
 -- Audit log (append-only)

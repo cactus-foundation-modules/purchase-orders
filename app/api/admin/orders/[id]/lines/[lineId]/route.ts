@@ -5,6 +5,8 @@ import { getPoAccess } from '@/modules/purchase-orders/lib/permissions'
 import { cancelOrderLineBalance, getOrder, syncOrderReceiptStatus } from '@/modules/purchase-orders/lib/db'
 import { isAmendable } from '@/modules/purchase-orders/lib/lifecycle'
 import { recordAudit } from '@/modules/purchase-orders/lib/audit'
+import { removeChargeLine } from '@/modules/purchase-orders/lib/order-charges'
+import { settleOrder } from '@/modules/purchase-orders/lib/order-settle'
 
 type Params = { params: Promise<{ id: string; lineId: string }> }
 
@@ -56,4 +58,22 @@ export async function POST(_request: NextRequest, { params }: Params) {
     user.id,
   )
   return NextResponse.json({ ok: true, qtyCancelled: result.qtyCancelled, status })
+}
+
+/**
+ * Takes a charge back off an order - one put on after it went out, with no
+ * invoice or credit note against it yet. Taking it off can leave the order
+ * fully invoiced, so it is settled afterwards exactly as filing a bill would.
+ */
+export async function DELETE(_request: NextRequest, { params }: Params) {
+  const user = await getSessionFromCookie()
+  if (!user) return errorResponse('Not authenticated', 401)
+  const access = await getPoAccess(user)
+  if (!access.canCreate) return errorResponse('Forbidden', 403)
+
+  const { id, lineId } = await params
+  const result = await removeChargeLine(id, lineId, user.id)
+  if (!result.ok) return errorResponse(result.reason, 409)
+  await settleOrder(id, user.id)
+  return NextResponse.json({ ok: true })
 }

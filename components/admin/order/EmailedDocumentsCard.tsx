@@ -9,6 +9,7 @@ const KIND_LABELS: Record<EmailedDocument['filedAs'], string> = {
   proforma: 'Their proforma',
   acknowledgement: 'Their acknowledgement',
   invoice: 'Their invoice',
+  'credit-note': 'Their credit note',
 }
 
 /**

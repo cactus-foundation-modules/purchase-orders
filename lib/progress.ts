@@ -14,19 +14,28 @@ import { Prisma } from '@prisma/client'
 // counter.
 
 /**
- * Correlated subqueries giving the three derived quantities for an order line.
+ * Correlated subqueries giving the derived figures for an order line: received,
+ * invoiced and returned, and the money credit notes have given back on it.
+ *
+ * A CHARGE line (`is_charge`: a delivery charge or the like, put on after the
+ * order went out) has nothing to deliver, so it counts as received in full the
+ * moment it exists. That one CASE is what keeps it from holding up booking in,
+ * the receiving status and closing, all of which read this.
  * Interpolate after selecting from `po_order_lines` under the alias `l`.
  */
 export const LINE_PROGRESS_SQL = Prisma.sql`
-  COALESCE((
+  CASE WHEN l."is_charge" THEN l."qty" - l."qty_cancelled" ELSE COALESCE((
     SELECT SUM(rl."qty_accepted") FROM "po_receipt_lines" rl WHERE rl."order_line_id" = l."id"
-  ), 0) AS "qty_received",
+  ), 0) END AS "qty_received",
   COALESCE((
     SELECT SUM(bl."qty") FROM "po_bill_lines" bl WHERE bl."order_line_id" = l."id"
   ), 0) AS "qty_invoiced",
   COALESCE((
     SELECT SUM(tl."qty") FROM "po_return_lines" tl WHERE tl."order_line_id" = l."id"
-  ), 0) AS "qty_returned"
+  ), 0) AS "qty_returned",
+  COALESCE((
+    SELECT SUM(cl."net_amount") FROM "po_credit_note_lines" cl WHERE cl."order_line_id" = l."id"
+  ), 0) AS "net_credited"
 `
 
 /** What a line is still expecting: ordered, less anything cancelled, less what has arrived. */

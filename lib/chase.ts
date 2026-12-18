@@ -43,7 +43,7 @@ export async function gatherChaseFacts(): Promise<ChaseFact[]> {
            s."name" AS "supplier_name", s."email", s."email_cc",
            (
              SELECT count(*) FROM "po_order_lines" l
-              WHERE l."order_id" = o."id"
+              WHERE l."order_id" = o."id" AND NOT l."is_charge"
                 AND (l."qty" - l."qty_cancelled") > COALESCE((
                   SELECT SUM(rl."qty_accepted") FROM "po_receipt_lines" rl
                    WHERE rl."order_line_id" = l."id"
@@ -100,7 +100,7 @@ export async function outstandingLinesFor(orderId: string): Promise<ChaseOutstan
              SELECT SUM(rl."qty_accepted") FROM "po_receipt_lines" rl WHERE rl."order_line_id" = l."id"
            ), 0)) AS "outstanding"
       FROM "po_order_lines" l
-     WHERE l."order_id" = ${orderId}
+     WHERE l."order_id" = ${orderId} AND NOT l."is_charge"
      ORDER BY l."position" ASC, l."created_at" ASC
   `
   return rows

@@ -7,6 +7,7 @@ import type { ChosenLines } from '@/modules/purchase-orders/lib/part-invoice'
 import { PO_STATUS_LABELS, type PoStatus } from '@/modules/purchase-orders/lib/types'
 import { card, formatDay, input, linkButton, muted } from './ui'
 import { PaperworkInvoiceLines } from './PaperworkInvoiceLines'
+import { PaperworkCreditNote, type CreditFields } from './PaperworkCreditNote'
 
 // Supplier paperwork from email that is waiting for a person.
 //
@@ -24,7 +25,7 @@ import { PaperworkInvoiceLines } from './PaperworkInvoiceLines'
 // Draws nothing at all when nothing is waiting, which on most sites - and on
 // every site that never switches the filing on - is always.
 
-type Kind = 'proforma' | 'acknowledgement' | 'invoice'
+type Kind = 'proforma' | 'acknowledgement' | 'invoice' | 'credit-note'
 
 type Choice = { id: string; number: string; status: PoStatus; supplierName: string }
 
@@ -63,7 +64,11 @@ const KIND_OPTIONS: Array<{ value: Kind; label: string }> = [
   { value: 'proforma', label: 'Their proforma' },
   { value: 'acknowledgement', label: 'Their acknowledgement' },
   { value: 'invoice', label: 'Their invoice (enters a draft bill)' },
+  { value: 'credit-note', label: 'Their credit note' },
 ]
+
+/** Invoices and credit notes are money, and need the bills permission. */
+const MONEY_KINDS: ReadonlySet<Kind> = new Set(['invoice', 'credit-note'])
 
 
 
@@ -189,8 +194,13 @@ function PaperworkRow({
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [lines, setLines] = useState<ChosenLines | null>(null)
+  const [credit, setCredit] = useState<CreditFields | null>(null)
   const pickLines = kind === 'invoice' && orderId !== ''
+  const pickCredit = kind === 'credit-note' && orderId !== ''
   const onLines = useCallback((chosen: ChosenLines | null) => setLines(chosen), [])
+  const onCredit = useCallback((fields: CreditFields | null) => setCredit(fields), [])
+  const linesMissing = pickLines && (!lines || (lines.ticks.length === 0 && !lines.extra))
+  const creditMissing = pickCredit && (!credit || !ref.trim())
 
   async function act(body: Record<string, unknown>, done: string) {
     setBusy(true)
@@ -205,7 +215,7 @@ function PaperworkRow({
   }
 
   const fileable = canFile && item.sourceMediaId !== null && item.choices.length > 0
-  const kinds = KIND_OPTIONS.filter((option) => option.value !== 'invoice' || canFileInvoices)
+  const kinds = KIND_OPTIONS.filter((option) => !MONEY_KINDS.has(option.value) || canFileInvoices)
 
   return (
     <li style={{ padding: '0.75rem 0', borderTop: '1px solid var(--color-border)' }}>
@@ -253,17 +263,24 @@ function PaperworkRow({
                 style={{ ...input, width: 'auto', minWidth: 160 }}
                 value={ref}
                 onChange={(e) => setRef(e.target.value)}
-                placeholder="Their reference"
+                placeholder={kind === 'credit-note' ? 'Their credit note number' : 'Their reference'}
                 aria-label="Their reference"
                 maxLength={120}
                 disabled={busy}
               />
               <button
                 className="btn btn-primary btn-sm"
-                disabled={busy || !orderId || !kind || (pickLines && (!lines || lines.ticks.length === 0))}
+                disabled={busy || !orderId || !kind || linesMissing || creditMissing}
                 onClick={() =>
                   void act(
-                    { action: 'file', orderId, kind, ref: ref.trim() || undefined, lines: pickLines && lines ? lines : undefined },
+                    {
+                      action: 'file',
+                      orderId,
+                      kind,
+                      ref: ref.trim() || undefined,
+                      lines: pickLines && lines ? lines : undefined,
+                      credit: pickCredit && credit ? credit : undefined,
+                    },
                     'Filed.',
                   )
                 }
@@ -286,6 +303,9 @@ function PaperworkRow({
       )}
       {canFile && fileable && pickLines && (
         <PaperworkInvoiceLines key={orderId} orderId={orderId} statedTotal={item.total} disabled={busy} onChange={onLines} />
+      )}
+      {canFile && fileable && pickCredit && (
+        <PaperworkCreditNote key={orderId} orderId={orderId} statedTotal={item.total} disabled={busy} onChange={onCredit} />
       )}
       {problem && <div style={{ ...muted, color: 'var(--color-danger)', marginTop: '0.375rem' }}>{problem}</div>}
     </li>

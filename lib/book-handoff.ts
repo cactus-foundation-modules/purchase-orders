@@ -4,6 +4,7 @@ import { getSupplier } from './db'
 import { billLedgerLines, ledgerTotals, returnLedgerLines } from './ledger'
 import { getBill, setBillBooksOutcome } from './bills'
 import { getReturn, setReturnBooksOutcome } from './returns'
+import { getCreditNote, setCreditNoteBooksOutcome } from './credit-notes'
 import {
   dispatchBillApproved,
   dispatchBillCredited,
@@ -294,4 +295,79 @@ export async function sendReturnCreditToBooks(returnId: string): Promise<PoBooks
   const outcome = summariseResults(await dispatchBillCredited(payload))
   await setReturnBooksOutcome(returnId, outcome)
   return outcome
+}
+
+/**
+ * Sends one supplier credit note to the books, and stores the answer. For a
+ * credit note on its own - an overcharge, a price put right - and never for one
+ * that settled a return: the return sent that credit, and sending its
+ * paperwork as well would be the same money twice.
+ *
+ * Dated on the credit note's own date, which is its tax point. One ledger line
+ * at the rate it was filed at, under the supplier's usual category: a credit
+ * note that is not for any line of the order has nothing more particular to
+ * say about what it was for.
+ */
+export async function sendCreditNoteToBooks(creditNoteId: string): Promise<{ outcome: PoBooksOutcome; posted: boolean }> {
+  const note = await getCreditNote(creditNoteId)
+  if (!note) return { outcome: { ...NOTHING_LISTENING, message: 'That credit note is not here any more.' }, posted: false }
+  if (note.returnId) {
+    return {
+      outcome: { ...NOTHING_LISTENING, message: `This is the credit for return ${note.returnNumber ?? ''}, which sends it to the books itself.` },
+      posted: false,
+    }
+  }
+
+  if (!(await hasBookSinks())) {
+    await setCreditNoteBooksOutcome(creditNoteId, NOTHING_LISTENING, false)
+    return { outcome: NOTHING_LISTENING, posted: false }
+  }
+
+  const config = await getPoConfigCached()
+  const [supplier, bill] = await Promise.all([
+    getSupplier(note.supplierId),
+    note.orderId ? soleBillForOrder(note.orderId) : Promise.resolve(null),
+  ])
+
+  const description = `Credit note ${note.supplierCreditNumber}${note.orderNumber ? ` against order ${note.orderNumber}` : ''}`
+  // One ledger line per thing it credits, each carrying its order line's
+  // category and VAT details, so the books put the credit where the cost went.
+  const lines = returnLedgerLines({
+    lines: note.lines.map((line) => ({
+      description: `${line.description} (${description})`,
+      lineTotal: line.netAmount,
+      taxRatePercent: line.taxRatePercent,
+      taxRateCode: line.taxRateCode,
+      vatTreatment: line.vatTreatment,
+      categoryId: line.categoryId,
+    })),
+    creditReceived: note.total,
+    fxRate: note.fxRate,
+    defaultCategoryId: supplier?.defaultCategoryId || config.defaultCategoryId,
+    defaultVatTreatment: supplier?.defaultVatTreatment,
+    defaultVatRateCode: supplier?.defaultVatRateCode,
+  })
+
+  const payload: PoBillCreditedPayload = {
+    source: 'purchase-orders',
+    creditNoteId: note.id,
+    returnNumber: note.booksNumber,
+    orderId: note.orderId,
+    orderNumber: note.orderNumber,
+    billId: bill?.id ?? null,
+    billInvoiceNumber: bill?.number ?? null,
+    supplier: supplierOf(supplier, ''),
+    taxPointDate: note.creditDate,
+    currency: note.currency || config.baseCurrency,
+    baseCurrency: config.baseCurrency,
+    fxRate: note.fxRate,
+    totals: ledgerTotals(lines),
+    lines,
+    reason: note.reason ?? '',
+    description,
+  }
+
+  const outcome = summariseResults(await dispatchBillCredited(payload))
+  await setCreditNoteBooksOutcome(creditNoteId, outcome, outcome.ok)
+  return { outcome, posted: outcome.ok }
 }

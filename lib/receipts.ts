@@ -244,7 +244,7 @@ export async function listOrdersAwaitingDelivery(search = ''): Promise<PoAwaitin
            (SELECT count(*) FROM "po_receipts" r WHERE r."order_id" = o."id") AS "receipt_count",
            (
              SELECT count(*) FROM "po_order_lines" l
-              WHERE l."order_id" = o."id"
+              WHERE l."order_id" = o."id" AND NOT l."is_charge"
                 AND (l."qty" - l."qty_cancelled") > COALESCE((
                   SELECT SUM(rl."qty_accepted") FROM "po_receipt_lines" rl WHERE rl."order_line_id" = l."id"
                 ), 0)

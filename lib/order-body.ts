@@ -101,6 +101,8 @@ export const OrderLineBody = z.object({
   // updateOrder replaces the lines wholesale, so anything the form does not
   // send back is gone.
   sourceOrderItemId: z.string().max(100).nullable().default(null),
+  // A charge line put on after the order went out, carried for the same reason.
+  isCharge: z.boolean().default(false),
 })
 
 export const OrderBody = z.object({
@@ -173,6 +175,7 @@ export function toOrderInput(body: OrderBodyInput): OrderInput {
       serviceName: orNull(line.serviceName),
       serviceCost: orNull(line.serviceCost),
       sourceOrderItemId: orNull(line.sourceOrderItemId),
+      isCharge: line.isCharge,
     })),
   }
 }

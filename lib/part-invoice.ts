@@ -1,4 +1,5 @@
 import { billTotals, highestTaxRate } from './billing'
+import type { ExtraCharge } from './credit-note-figures'
 import { scaled } from './totals'
 
 // Which lines a part invoice covers, worked out from its total.
@@ -200,9 +201,11 @@ export function partInvoiceNote(
   )
 }
 
-/** Lines a person ticked against an invoice, and whether the order's carriage
- *  and surcharge go on it. */
-export type ChosenLines = { ticks: PartInvoiceTick[]; withCharges: boolean }
+/** Lines a person ticked against an invoice, whether the order's carriage and
+ *  surcharge go on it, and anything on it that is not a line of the order at
+ *  all (an extra charge). An invoice may be nothing but the extra charge: a
+ *  second invoice on an order already fully invoiced. */
+export type ChosenLines = { ticks: PartInvoiceTick[]; withCharges: boolean; extra?: ExtraCharge | null }
 
 /** Whether these ticks are every line still to invoice, in full. */
 export function coversEverythingLeft(

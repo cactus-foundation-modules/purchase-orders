@@ -44,13 +44,19 @@ export type PoFileKind = (typeof PO_FILE_KINDS)[number]
 export const PORTAL_FILE_KINDS = ['proforma', 'acknowledgement'] as const
 export type PortalFileKind = (typeof PORTAL_FILE_KINDS)[number]
 
-const FOLDERS: Record<PoFileKind, string[]> = {
+/** Everything filed on an order's shelf in the media library: the kinds above,
+ *  and a supplier's credit note, which only ever arrives by email and is filed
+ *  from the Paperwork list (so the upload endpoint never offers it). */
+export type StoredFileKind = PoFileKind | 'credit-note'
+
+const FOLDERS: Record<StoredFileKind, string[]> = {
   proforma: ['Purchasing', 'Proforma invoices'],
   acknowledgement: ['Purchasing', 'Order acknowledgements'],
   'payment-proof': ['Purchasing', 'Proof of payment'],
   // The same shelf the admin's own bill attachments land on, so a folder of
   // supplier invoices is one folder however the invoice arrived.
   invoice: ['Purchasing', 'Supplier invoices'],
+  'credit-note': ['Purchasing', 'Supplier credit notes'],
 }
 
 /** Smaller than the bill attachment's cap. A proforma is a page or two of PDF;
@@ -129,7 +135,7 @@ export type CheckedUpload = { buffer: Buffer; mimeType: AllowedMimeType; filenam
  */
 export async function storeOrderDocument(
   accepted: CheckedUpload,
-  kind: PoFileKind,
+  kind: StoredFileKind,
   orderNumber: string,
   uploadedById: string | null,
 ): Promise<StoredPortalUpload> {

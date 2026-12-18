@@ -193,6 +193,24 @@ const CREDIT_LINE_TOTALS = Prisma.sql`
 
 const CREDIT_DAY = Prisma.sql`COALESCE(t."raised_date", t."created_at"::date)`
 
+/**
+ * Every credit, as supplier, day and net in the base currency: returns that
+ * have been credited, and a supplier's credit notes on their own. A credit note
+ * that settled a return is left out here - the return is already counted, and
+ * that is the same money.
+ */
+const ALL_CREDITS = Prisma.sql`
+  SELECT t."supplier_id", ${CREDIT_DAY} AS "day",
+         ROUND(COALESCE(l."net", 0) * COALESCE(t."fx_rate", 1), 2) AS "net"
+    FROM "po_returns" t
+    LEFT JOIN (${CREDIT_LINE_TOTALS}) l ON l."return_id" = t."id"
+   WHERE t."status" = 'CREDITED'
+  UNION ALL
+  SELECT c."supplier_id", c."credit_date" AS "day", ROUND(c."net_amount" * c."fx_rate", 2) AS "net"
+    FROM "po_credit_notes" c
+   WHERE c."return_id" IS NULL
+`
+
 async function billSpendBySupplier(from: string, to: string): Promise<Map<string, { net: number; count: number }>> {
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
     SELECT b."supplier_id", SUM(${BILL_NET_SQL}) AS "net", count(*) AS "bills"
@@ -210,13 +228,10 @@ async function billSpendBySupplier(from: string, to: string): Promise<Map<string
 
 async function creditsBySupplier(from: string, to: string): Promise<Map<string, number>> {
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT t."supplier_id",
-           SUM(ROUND(COALESCE(l."net", 0) * COALESCE(t."fx_rate", 1), 2)) AS "net"
-      FROM "po_returns" t
-      LEFT JOIN (${CREDIT_LINE_TOTALS}) l ON l."return_id" = t."id"
-     WHERE t."status" = 'CREDITED'
-       AND ${CREDIT_DAY} >= ${from}::date AND ${CREDIT_DAY} <= ${to}::date
-     GROUP BY t."supplier_id"
+    SELECT x."supplier_id", SUM(x."net") AS "net"
+      FROM (${ALL_CREDITS}) x
+     WHERE x."day" >= ${from}::date AND x."day" <= ${to}::date
+     GROUP BY x."supplier_id"
   `
   const out = new Map<string, number>()
   for (const row of rows) out.set(row.supplier_id as string, Number(row.net ?? 0))
@@ -236,12 +251,9 @@ async function billSpendByMonth(from: string, to: string): Promise<{ month: stri
 
 async function creditsByMonth(from: string, to: string): Promise<{ month: string; value: string }[]> {
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT to_char(${CREDIT_DAY}, 'YYYY-MM') AS "month",
-           SUM(ROUND(COALESCE(l."net", 0) * COALESCE(t."fx_rate", 1), 2)) AS "net"
-      FROM "po_returns" t
-      LEFT JOIN (${CREDIT_LINE_TOTALS}) l ON l."return_id" = t."id"
-     WHERE t."status" = 'CREDITED'
-       AND ${CREDIT_DAY} >= ${from}::date AND ${CREDIT_DAY} <= ${to}::date
+    SELECT to_char(x."day", 'YYYY-MM') AS "month", SUM(x."net") AS "net"
+      FROM (${ALL_CREDITS}) x
+     WHERE x."day" >= ${from}::date AND x."day" <= ${to}::date
      GROUP BY 1
   `
   return rows.map((r) => ({ month: r.month as string, value: dec(r.net) }))

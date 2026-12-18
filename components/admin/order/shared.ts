@@ -31,7 +31,7 @@ export type FiledDocumentKind = 'proforma' | 'acknowledgement' | 'payment-proof'
  *  it came on. */
 export type EmailedDocument = {
   id: string
-  filedAs: 'proforma' | 'acknowledgement' | 'invoice'
+  filedAs: 'proforma' | 'acknowledgement' | 'invoice' | 'credit-note'
   supplierRef: string | null
   receivedAt: string | null
   fromAddress: string

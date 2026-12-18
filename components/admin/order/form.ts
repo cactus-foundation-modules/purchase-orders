@@ -26,6 +26,8 @@ export type LineForm = {
   // is carried through the form only so that saving an order raised off a shop
   // order does not throw the link away.
   sourceOrderItemId: string | null
+  // Never edited either: a charge put on after the order went out stays one.
+  isCharge: boolean
 }
 
 export type Form = {
@@ -77,6 +79,7 @@ export function newLine(patch: Partial<LineForm> = {}): LineForm {
     serviceName: '',
     serviceCost: '',
     sourceOrderItemId: null,
+    isCharge: false,
     ...patch,
   }
 }
@@ -156,6 +159,7 @@ export function formFromOrder(order: PoOrder): Form {
         serviceName: l.serviceName ?? '',
         serviceCost: l.serviceCost ?? '',
         sourceOrderItemId: l.sourceOrderItemId,
+        isCharge: l.isCharge,
       }),
     ),
   }
@@ -231,6 +235,7 @@ export function formBody(form: Form, amendReason: string) {
       serviceName: l.serviceName || null,
       serviceCost: l.serviceCost || null,
       sourceOrderItemId: l.sourceOrderItemId,
+      isCharge: l.isCharge,
     })),
   }
 }

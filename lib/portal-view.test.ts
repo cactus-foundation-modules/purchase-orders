@@ -36,6 +36,8 @@ function line(patch: Partial<PoOrderLine> = {}): PoOrderLine {
     qtyReceived: '0.000',
     qtyInvoiced: '0.000',
     qtyReturned: '0.000',
+    isCharge: false,
+    netCredited: '0',
     ...patch,
   }
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { billTotals, firstInvoiceCharges, highestTaxRate } from '@/modules/purchase-orders/lib/billing'
+import { extraChargeProblem, splitGross, type ExtraCharge } from '@/modules/purchase-orders/lib/credit-note-figures'
 import { matchPartInvoice, statedBelow, type ChosenLines } from '@/modules/purchase-orders/lib/part-invoice'
 import type { PoBillableLine, PoBillableOrder } from '@/modules/purchase-orders/lib/types'
 import { input, Money, muted, table, td, tdRight, th, thRight } from './ui'
@@ -16,11 +17,19 @@ import { input, Money, muted, table, td, tdRight, th, thRight } from './ui'
 // come. So the person filing it says which lines it covers. Where their total
 // gives the lines away (lib/part-invoice.ts) they are ticked to start with;
 // where it is short and nothing fits, nothing is, and they tick them.
+//
+// And a supplier who has invoiced the whole order sometimes sends a second
+// invoice for something extra - a delivery charge, a surcharge they forgot.
+// A charge already put on the order (from the order screen) is just another
+// line here to tick. One that is not on it yet is typed in below: filing puts
+// it on the order as a charge (lib/order-charges.ts) and the bill covers it. On
+// an order with nothing left to invoice that is the only thing it can be.
 
 type Row = {
   orderLineId: string
   description: string
   supplierSku: string | null
+  isCharge: boolean
   stillOwed: number
   unitCost: string
   taxRatePercent: string
@@ -52,6 +61,8 @@ export function PaperworkInvoiceLines({
   const [charges, setCharges] = useState({ carriageAmount: '0', surchargeAmount: '0' })
   const [qtys, setQtys] = useState<Record<string, string>>({})
   const [withCharges, setWithCharges] = useState(true)
+  const [extraOn, setExtraOn] = useState(false)
+  const [extra, setExtra] = useState<ExtraCharge>({ description: '', net: '', taxRatePercent: '0' })
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -73,6 +84,7 @@ export function PaperworkInvoiceLines({
             orderLineId: line.orderLineId,
             description: line.description,
             supplierSku: line.supplierSku,
+            isCharge: line.isCharge,
             stillOwed: stillOwed(line),
             unitCost: line.unitCost,
             taxRatePercent: line.taxRatePercent,
@@ -113,6 +125,17 @@ export function PaperworkInvoiceLines({
           }
         }
 
+        // The order's own rate for anything extra, and - where nothing is left
+        // on its lines - their whole total as the extra charge, before VAT.
+        const rate = highestTaxRate(order.lines)
+        const nothingLeft = loaded.length === 0
+        setExtraOn(nothingLeft)
+        setExtra({
+          description: '',
+          net: nothingLeft && statedTotal ? (splitGross(statedTotal, rate)?.net ?? '') : '',
+          taxRatePercent: rate,
+        })
+
         setCurrency(order.currency)
         setCharges(orderCharges)
         setRows(loaded)
@@ -131,13 +154,17 @@ export function PaperworkInvoiceLines({
 
   const hasCharges = Number(charges.carriageAmount) !== 0 || Number(charges.surchargeAmount) !== 0
 
+  // Only a complete extra charge is sent: half-typed, it would be refused, and
+  // the button stays off until it is finished.
+  const extraReady = extraOn && extraChargeProblem(extra) === null
+
   const chosen = useMemo<ChosenLines | null>(() => {
-    if (!rows || rows.length === 0) return null
+    if (!rows) return null
     const ticks = rows
       .map((row) => ({ lineId: row.orderLineId, qty: (qtys[row.orderLineId] ?? '0').trim() || '0' }))
       .filter((tick) => Number(tick.qty) > 0)
-    return { ticks, withCharges: hasCharges && withCharges }
-  }, [rows, qtys, withCharges, hasCharges])
+    return { ticks, withCharges: hasCharges && withCharges, extra: extraReady ? extra : null }
+  }, [rows, qtys, withCharges, hasCharges, extraReady, extra])
 
   useEffect(() => {
     onChange(chosen)
@@ -148,6 +175,7 @@ export function PaperworkInvoiceLines({
     const picked = rows
       .map((row) => ({ qty: Number(qtys[row.orderLineId] ?? 0) || 0, unitCost: row.unitCost, taxRatePercent: row.taxRatePercent }))
       .filter((line) => line.qty > 0)
+    if (extraReady) picked.push({ qty: 1, unitCost: extra.net, taxRatePercent: extra.taxRatePercent })
     const on = hasCharges && withCharges
     return billTotals({
       lines: picked,
@@ -155,19 +183,60 @@ export function PaperworkInvoiceLines({
       carriageTaxRatePercent: highestTaxRate(picked),
       surchargeAmount: on ? charges.surchargeAmount : '0',
     }).total
-  }, [rows, qtys, withCharges, hasCharges, charges])
+  }, [rows, qtys, withCharges, hasCharges, charges, extraReady, extra])
 
   if (error) return <div style={{ ...muted, color: 'var(--color-danger)' }}>{error}</div>
   if (!rows) return <div style={muted}>Loading what is still to be invoiced…</div>
-  if (rows.length === 0) return <div style={muted}>Nothing on that order is left to invoice.</div>
 
   const differs = statedTotal !== null && ours !== null && Math.abs(Math.abs(Number(statedTotal)) - Number(ours)) >= 0.025
+  const nothingLeft = rows.length === 0
+
+  const extraFields = (
+    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', marginTop: '0.375rem' }}>
+      <input
+        style={{ ...input, width: 'auto', minWidth: 220 }}
+        value={extra.description}
+        onChange={(e) => setExtra((current) => ({ ...current, description: e.target.value }))}
+        placeholder="What it is for, e.g. Delivery"
+        aria-label="What the extra charge is for"
+        maxLength={200}
+        disabled={disabled}
+      />
+      <input
+        style={{ ...input, width: '7rem', textAlign: 'right' }}
+        inputMode="decimal"
+        value={extra.net}
+        onChange={(e) => setExtra((current) => ({ ...current, net: e.target.value }))}
+        placeholder="0.00"
+        aria-label="The extra charge before VAT"
+        disabled={disabled}
+      />
+      <span style={muted}>before VAT, at</span>
+      <input
+        style={{ ...input, width: '4.5rem', textAlign: 'right' }}
+        inputMode="decimal"
+        value={extra.taxRatePercent}
+        onChange={(e) => setExtra((current) => ({ ...current, taxRatePercent: e.target.value }))}
+        aria-label="The VAT rate on the extra charge, in per cent"
+        disabled={disabled}
+      />
+      <span style={muted}>% VAT</span>
+    </div>
+  )
 
   return (
     <div style={{ width: '100%', marginTop: '0.25rem' }}>
-      <div style={muted}>
-        Which lines does their invoice cover? Anything left unticked stays to be invoiced, for their next invoice.
-      </div>
+      {nothingLeft ? (
+        <div style={muted}>
+          Everything on that order&rsquo;s lines has been invoiced already, so a second invoice is for something extra.
+          Say what: it goes on the order as a charge, and on a draft bill for somebody to read before the order is closed.
+        </div>
+      ) : (
+        <div style={muted}>
+          Which lines does their invoice cover? Anything left unticked stays to be invoiced, for their next invoice.
+        </div>
+      )}
+      {!nothingLeft && (
       <div style={{ overflowX: 'auto' }}>
         <table style={table}>
           <thead>
@@ -197,6 +266,7 @@ export function PaperworkInvoiceLines({
                   </td>
                   <td style={td}>
                     {row.description}
+                    {row.isCharge ? <span style={muted}> (charge)</span> : null}
                     {row.supplierSku ? <span style={muted}> ({row.supplierSku})</span> : null}
                   </td>
                   <td style={tdRight}>{full(row.stillOwed)}</td>
@@ -216,6 +286,14 @@ export function PaperworkInvoiceLines({
           </tbody>
         </table>
       </div>
+      )}
+      {!nothingLeft && (
+        <label style={{ display: 'flex', gap: '0.375rem', alignItems: 'center', marginTop: '0.375rem' }}>
+          <input type="checkbox" checked={extraOn} disabled={disabled} onChange={(e) => setExtraOn(e.target.checked)} />
+          It also has a charge on it that is not on the order yet
+        </label>
+      )}
+      {extraOn && extraFields}
       {hasCharges && (
         <label style={{ display: 'flex', gap: '0.375rem', alignItems: 'center', marginTop: '0.375rem' }}>
           <input type="checkbox" checked={withCharges} disabled={disabled} onChange={(e) => setWithCharges(e.target.checked)} />

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useAdminPath } from '@/components/admin/AdminPathContext'
 import { useAdminConfirm } from '@/components/admin/useAdminConfirm'
 import {
-  availableTransitions, canSend, closeBlockedReason, editMode, TRANSITION_ACTIONS,
+  availableTransitions, canSend, chargeRefusal, closeBlockedReason, editMode, TRANSITION_ACTIONS,
 } from '@/modules/purchase-orders/lib/lifecycle'
 import type { PoTransition } from '@/modules/purchase-orders/lib/lifecycle'
 import { fullyInvoiced } from '@/modules/purchase-orders/lib/billing'
@@ -31,6 +31,7 @@ import { canRecordDespatch, DESPATCHES_CARD_ID } from './order/DespatchesCard'
 import { emptyForm, formBody, formFromOrder, type Form, type FormDefaults } from './order/form'
 import { OrderActionBar, type BarAction, type BarNote } from './order/OrderActionBar'
 import { OrderEditForm } from './order/OrderEditForm'
+import type { NewCharge } from './order/AddCharge'
 import { OrderView } from './order/OrderView'
 import { NO_DOCUMENTS, type EmailedDocument, type PortalState, type SupplierDocuments } from './order/shared'
 import { StepModal } from './order/StepModals'
@@ -275,6 +276,29 @@ export function OrderScreen({ orderId, access, defaults, hasCatalogue }: Props) 
     const res = await fetch(`/api/m/purchase-orders/admin/orders/${orderId}/lines/${lineId}`, { method: 'POST' })
     if (!res.ok) {
       setError((await res.json().catch(() => ({}))).error ?? 'Could not cancel that line.')
+      return
+    }
+    await loadOrder()
+  }
+
+  // A charge put on after the order went out - see lib/order-charges.ts. The
+  // order reloads either way: its totals, and possibly its status, change.
+  async function addCharge(charge: NewCharge): Promise<string | null> {
+    const res = await fetch(`/api/m/purchase-orders/admin/orders/${orderId}/charges`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(charge),
+    })
+    if (!res.ok) return (await res.json().catch(() => ({}))).error ?? 'Could not add that charge.'
+    await loadOrder()
+    return null
+  }
+
+  async function removeCharge(lineId: string) {
+    setError(null)
+    const res = await fetch(`/api/m/purchase-orders/admin/orders/${orderId}/lines/${lineId}`, { method: 'DELETE' })
+    if (!res.ok) {
+      setError((await res.json().catch(() => ({}))).error ?? 'Could not take that charge off.')
       return
     }
     await loadOrder()
@@ -897,10 +921,14 @@ export function OrderScreen({ orderId, access, defaults, hasCatalogue }: Props) 
           receipts={receipts}
           returns={returns}
           bills={bills}
+          canSendCreditsToBooks={access.canBills}
+          onCreditFiled={access.canCreate && access.canBills ? () => void loadOrder() : null}
           returnsBase={`/${adminPath}/m/purchase-orders/returns`}
           billsBase={`/${adminPath}/m/purchase-orders/bills`}
           shopOrdersBase={`/${adminPath}/m/shop/orders`}
           onCancelLine={access.canCreate && mode === 'amend' ? cancelLine : null}
+          onAddCharge={access.canCreate && chargeRefusal(order!.status) === null ? addCharge : null}
+          onRemoveCharge={access.canCreate && chargeRefusal(order!.status) === null ? removeCharge : null}
           portal={portal}
           newLink={newLink}
           onRevokeLink={access.canCreate ? revokePortalLink : null}

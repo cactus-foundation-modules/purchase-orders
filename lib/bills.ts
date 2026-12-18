@@ -247,7 +247,7 @@ export async function listBillableLines(
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
     SELECT l."id", l."description", l."supplier_sku", l."unit", l."unit_cost",
            l."tax_rate_percent", l."tax_rate_code", l."vat_treatment", l."category_id",
-           l."qty", l."qty_cancelled", ${LINE_PROGRESS_SQL},
+           l."qty", l."qty_cancelled", l."is_charge", ${LINE_PROGRESS_SQL},
            COALESCE((
              SELECT SUM(bl."qty") FROM "po_bill_lines" bl
               WHERE bl."order_line_id" = l."id"
@@ -272,6 +272,7 @@ export async function listBillableLines(
     qtyCancelled: dec(r.qty_cancelled),
     qtyReceived: dec(r.qty_received),
     qtyInvoiced: dec(r.qty_invoiced_others),
+    isCharge: r.is_charge === true,
   }))
 }
 

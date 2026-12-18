@@ -1,7 +1,10 @@
 import { prisma } from '@/lib/db/prisma'
 import { recordAudit } from './audit'
 import { anythingToInvoice, leftToInvoice, portalInvoiceLines } from './portal-invoice'
-import { billTotals, dueDateFor, firstInvoiceCharges, highestTaxRate } from './billing'
+import { billTotals, dueDateFor, firstInvoiceCharges, highestTaxRate, type BillLineDraft } from './billing'
+import { extraChargeProblem } from './credit-note-figures'
+import { fileCreditOnOrder, type CreditChoice } from './credit-note-filing'
+import { formatMoney } from './money'
 import {
   coversEverythingLeft,
   matchPartInvoice,
@@ -28,6 +31,7 @@ import {
   type FilingOrder,
   type SenderSupplier,
 } from './inbound-filing'
+import { addChargeLine, removeChargeLine } from './order-charges'
 import { settleOrder } from './order-settle'
 import { extractPages } from './pdf-split'
 import { acknowledgeFromPortal } from './portal'
@@ -35,7 +39,7 @@ import { storeOrderDocument } from './portal-upload'
 import { mediaAttachment, replaceProformaDocument, setAcknowledgementDocument } from './proforma'
 import { pdfText } from './pdf-text'
 import { ourPoNumbersIn, readSupplierDocuments } from './supplier-document'
-import type { PoStatus } from './types'
+import type { PoOrder, PoStatus } from './types'
 
 // The filing queue for supplier paperwork that arrives by email.
 //
@@ -506,6 +510,8 @@ function fromEmailNote(row: InboundRow, what: string): string {
   return `${what}, from an email from ${who}${when ? ` on ${when}` : ''}${row.subject ? ` ("${row.subject}")` : ''}.`
 }
 
+export type { CreditChoice } from './credit-note-filing'
+
 /**
  * Put one document on one order as one kind of paperwork.
  *
@@ -523,6 +529,7 @@ async function fileOn(
   cache: ByteCache,
   from: InboundOutcome,
   chosen: ChosenLines | null = null,
+  credit: CreditChoice | null = null,
 ): Promise<FileResult> {
   const order = await getOrder(orderId)
   if (!order) return { ok: false, reason: 'That purchase order is not here any more.' }
@@ -629,6 +636,8 @@ async function fileOn(
     }
   }
 
+  if (kind === 'credit-note') return fileCreditNote(row, order, ref, piece, audit, userId, deps, credit)
+
   // An invoice: a DRAFT bill for everything still left to invoice - or, for a
   // part invoice, for the lines its total comes to - priced at the ORDER's
   // prices (lib/portal-invoice.ts, the same rule the supplier's own link
@@ -651,18 +660,41 @@ async function fileOn(
   const existing = await billByInvoiceNumber(order.supplierId, invoiceNumber)
   if (existing) return alreadyBilled(existing, order, invoiceNumber, piece, userId, deps)
 
-  const [config, supplier, billable] = await Promise.all([
+  const [config, supplier, billableAtStart] = await Promise.all([
     getPoConfigCached(),
     getSupplier(order.supplierId),
     listBillableLines(order.id),
   ])
-  if (!anythingToInvoice(billable)) {
-    return { ok: false, reason: `Everything on ${order.number} has already been invoiced, so this has not been filed as a bill.` }
-  }
+  let billable = billableAtStart
   const defaults = {
     categoryId: supplier?.defaultCategoryId || config.defaultCategoryId || null,
     vatTreatment: supplier?.defaultVatTreatment ?? null,
     vatRateCode: supplier?.defaultVatRateCode ?? null,
+  }
+  // Something on it that is not a line of the order - only ever a person's
+  // say-so from the Paperwork list. It goes on the ORDER first, as a charge
+  // (lib/order-charges.ts), so the order says what it really cost and this
+  // bill has a line of the order to cover: an order with nothing left to
+  // invoice can then still take a second invoice, for the charge. The order's
+  // status is left to settleOrder below, which puts an order that was waiting
+  // to close straight back there once the charge is invoiced.
+  const extra = chosen?.extra && userId ? chosen.extra : null
+  let chargeLineId: string | null = null
+  if (extra && userId) {
+    const problem = extraChargeProblem(extra)
+    if (problem) return { ok: false, reason: problem }
+    const added = await addChargeLine(order.id, extra, userId, `From their invoice ${invoiceNumber}.`, { reopen: false })
+    if (!added.ok) return { ok: false, reason: added.reason }
+    chargeLineId = added.lineId
+    billable = await listBillableLines(order.id)
+  }
+  if (!anythingToInvoice(billable)) {
+    return {
+      ok: false,
+      reason:
+        `Everything on ${order.number} has already been invoiced, so this has not been filed as a bill. ` +
+        'If it is a second invoice for something extra, add the charge to the order (or file it by hand and put the charge in), then file it.',
+    }
   }
   const everythingLeft = billable
     .filter((line) => leftToInvoice(line) > 0)
@@ -678,13 +710,14 @@ async function fileOn(
   const draft = (ticks: { lineId: string; qty: string }[], charges: { carriageAmount: string; surchargeAmount: string }) => {
     const drafted = portalInvoiceLines(billable, ticks, defaults)
     if (!drafted.ok) return drafted
+    const lines: BillLineDraft[] = drafted.lines
     const totals = billTotals({
-      lines: drafted.lines,
+      lines,
       carriageAmount: charges.carriageAmount,
-      carriageTaxRatePercent: highestTaxRate(drafted.lines),
+      carriageTaxRatePercent: highestTaxRate(lines),
       surchargeAmount: charges.surchargeAmount,
     })
-    return { ok: true as const, lines: drafted.lines, totals }
+    return { ok: true as const, lines, totals }
   }
 
   type Drafted = Extract<ReturnType<typeof draft>, { ok: true }>
@@ -695,11 +728,19 @@ async function fileOn(
     // A person who ticked the lines it covers on the Paperwork list has said
     // what this bill holds, so that is what it holds. The match still compares
     // it with the order and with their total, and says so on the bill.
-    const picked = draft(chosen.ticks, chosen.withCharges ? orderCharges : { carriageAmount: '0', surchargeAmount: '0' })
-    if (!picked.ok) return { ok: false, reason: picked.reason }
+    const ticks = chargeLineId ? [...chosen.ticks, { lineId: chargeLineId, qty: '1' }] : chosen.ticks
+    const picked = draft(ticks, chosen.withCharges ? orderCharges : { carriageAmount: '0', surchargeAmount: '0' })
+    if (!picked.ok) {
+      if (chargeLineId) await removeChargeLine(order.id, chargeLineId, userId)
+      return { ok: false, reason: picked.reason }
+    }
     bill = picked
-    if (!coversEverythingLeft(chosen.ticks, everythingLeft)) {
-      partOf = partInvoiceNote(order.number, billable, chosen.ticks, 'ticked')
+    if (!coversEverythingLeft(ticks, everythingLeft)) {
+      partOf = partInvoiceNote(order.number, billable, ticks, 'ticked')
+    }
+    if (extra) {
+      const said = `${extra.description.trim()}, ${formatMoney(extra.net, order.currency)} before VAT`
+      partOf = [partOf, `${said} was added to ${order.number} as a charge, and this bill covers it.`].filter(Boolean).join(' ')
     }
   } else {
     const all = draft(everythingLeft, orderCharges)
@@ -773,6 +814,9 @@ async function fileOn(
       'INBOX',
     )
   } catch (error) {
+    // The charge put on for this invoice goes back off: the invoice is not
+    // filed, so nothing should be on the order because of it.
+    if (chargeLineId && userId) await removeChargeLine(order.id, chargeLineId, userId)
     if (!(error instanceof DuplicateInvoiceError)) throw error
     const raced = await billByInvoiceNumber(order.supplierId, invoiceNumber)
     if (raced) return alreadyBilled(raced, order, invoiceNumber, piece, userId, deps)
@@ -811,6 +855,69 @@ async function fileOn(
     ok: true,
     orderNumber: order.number,
     filed: { orderId: order.id, filedAs: kind, filedMediaId: mediaId, billId, flag, alert: lost !== null },
+  }
+}
+
+/**
+ * Their credit note, filed by a person from the Paperwork list. Never by the
+ * machine: decideFiling refuses a credit note nobody chose, and this refuses
+ * one without the person and their figures, in case anything ever finds a way
+ * round that.
+ *
+ * Where the person says it is the credit a return was waiting for, the return
+ * is marked credited with the same money and their number, and the RETURN
+ * sends it to the books as it always has; the credit note is kept beside it as
+ * its paperwork. Otherwise the credit note is the credit, and goes to the
+ * books itself. Either way only where the site sends approved bills to the
+ * books at all - the same switch a bill and a return answer to.
+ */
+async function fileCreditNote(
+  row: InboundRow,
+  order: PoOrder,
+  ref: string | null,
+  piece: { bytes: Buffer; filename: string; note: string | null },
+  audit: Record<string, unknown>,
+  userId: string | null,
+  deps: InboundDeps,
+  credit: CreditChoice | null,
+): Promise<FileResult> {
+  if (!userId || !credit) return { ok: false, reason: 'This is a credit note. Credit notes are always left for a person to file.' }
+
+  const filed = await fileCreditOnOrder({
+    order,
+    number: ref,
+    creditDate: row.docDate ?? row.receivedAt?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+    statedTotal: absoluteAmount(row.total),
+    credit,
+    userId,
+    source: 'INBOX',
+    // Kept anyway where the library will not take it: the email still has it.
+    store: async () => {
+      const mediaId = await deps.store(piece.bytes, piece.filename, 'credit-note', order.number)
+      return {
+        ok: true,
+        mediaId,
+        lost: mediaId ? null : 'The file could not be saved to the media library, so nothing is attached. It is on the email.',
+      }
+    },
+    attachmentNote: piece.note,
+    describe: (what) => fromEmailNote(row, what),
+    auditEvent: 'order.credit_note_from_email',
+    auditExtra: audit,
+  })
+  if (!filed.ok) return filed
+
+  return {
+    ok: true,
+    orderNumber: order.number,
+    filed: {
+      orderId: order.id,
+      filedAs: 'credit-note',
+      filedMediaId: filed.mediaId,
+      billId: null,
+      flag: filed.flag,
+      alert: filed.alert,
+    },
   }
 }
 
@@ -1166,7 +1273,7 @@ export async function paperworkCount(): Promise<number> {
  */
 export async function fileManually(
   id: string,
-  choice: { orderId: string; kind: FileableKind; ref: string | null; lines?: ChosenLines | null },
+  choice: { orderId: string; kind: FileableKind; ref: string | null; lines?: ChosenLines | null; credit?: CreditChoice | null },
   userId: string,
   deps: InboundDeps = mediaLibraryDeps,
 ): Promise<{ ok: true; orderNumber: string } | { ok: false; reason: string }> {
@@ -1204,7 +1311,8 @@ export async function fileManually(
     if (!decision.ok) return { ok: false, reason: decision.reason }
 
     const chosen = decision.kind === 'invoice' ? (choice.lines ?? null) : null
-    const result = await fileOn(row, decision.kind, order.id, ref, userId, deps, new Map(), 'NEEDS_EYES', chosen)
+    const credit = decision.kind === 'credit-note' ? (choice.credit ?? null) : null
+    const result = await fileOn(row, decision.kind, order.id, ref, userId, deps, new Map(), 'NEEDS_EYES', chosen, credit)
     if (!result.ok) return { ok: false, reason: result.reason }
     if (!result.marked) await markFiled(row.id, result.filed, userId, 'NEEDS_EYES')
     return { ok: true, orderNumber: result.orderNumber }

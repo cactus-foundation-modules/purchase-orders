@@ -3,11 +3,15 @@ import { z } from 'zod'
 import { getSessionFromCookie } from '@/lib/auth/session'
 import { errorResponse } from '@/lib/utils'
 import { getPoAccess } from '@/modules/purchase-orders/lib/permissions'
+import { CreditChoiceBody, CreditMoney, CreditRate } from '@/modules/purchase-orders/lib/credit-note-schema'
 import { FILEABLE_KINDS } from '@/modules/purchase-orders/lib/inbound-filing'
 import { dismissPaperwork, fileManually } from '@/modules/purchase-orders/lib/inbound-run'
 import { applyTrackingProposal } from '@/modules/purchase-orders/lib/inbound-tracking'
 
 type Params = { params: Promise<{ id: string }> }
+
+const Money = CreditMoney
+const Rate = CreditRate
 
 const Body = z.discriminatedUnion('action', [
   z.object({
@@ -15,17 +19,27 @@ const Body = z.discriminatedUnion('action', [
     orderId: z.string().min(1, 'Pick the purchase order it belongs on.').max(100),
     kind: z.enum(FILEABLE_KINDS),
     ref: z.string().max(120).optional(),
-    // For an invoice: the lines it covers, ticked by the person filing it.
-    // Left out, the lines are everything left, or worked out from their total.
+    // For an invoice: the lines it covers, ticked by the person filing it, and
+    // anything on it that is not on the order (an extra charge). Left out, the
+    // lines are everything left, or worked out from their total.
     lines: z
       .object({
         ticks: z
           .array(z.object({ lineId: z.string().min(1).max(100), qty: z.string().regex(/^\d+(\.\d{1,3})?$/) }))
-          .min(1, 'Tick at least one line it covers.')
           .max(500),
         withCharges: z.boolean(),
+        extra: z
+          .object({ description: z.string().trim().min(1, 'Say what the extra charge is for.').max(200), net: Money, taxRatePercent: Rate })
+          .nullable()
+          .optional(),
       })
+      .refine((lines) => lines.ticks.length > 0 || Boolean(lines.extra), 'Tick at least one line it covers, or put in the extra charge.')
       .optional(),
+    // For a credit note: what it gives money back for, line by line (a line of
+    // the order, or something not on it), and whether it is the credit a
+    // return on the order was waiting for. The order's own description and
+    // VAT rate win over whatever is sent for one of its lines.
+    credit: CreditChoiceBody.optional(),
   }),
   z.object({ action: z.literal('apply-tracking') }),
   z.object({ action: z.literal('not-ours') }),
@@ -55,7 +69,21 @@ export async function POST(request: NextRequest, { params }: Params) {
     if (body.kind === 'invoice' && !access.canBills) {
       return errorResponse('Filing an invoice enters a bill, which needs the bills permission.', 403)
     }
-    const result = await fileManually(id, { orderId: body.orderId, kind: body.kind, ref: body.ref ?? null, lines: body.lines ?? null }, user.id)
+    if (body.kind === 'credit-note' && !access.canBills) {
+      return errorResponse('Filing a credit note records money owed back to you, which needs the bills permission.', 403)
+    }
+    if (body.kind === 'credit-note' && !body.credit) return errorResponse('Tick what their credit note gives money back for.')
+    const result = await fileManually(
+      id,
+      {
+        orderId: body.orderId,
+        kind: body.kind,
+        ref: body.ref ?? null,
+        lines: body.lines ?? null,
+        credit: body.credit ? { ...body.credit, reason: body.credit.reason ?? null } : null,
+      },
+      user.id,
+    )
     if (!result.ok) return errorResponse(result.reason, 409)
     return NextResponse.json({ ok: true, orderNumber: result.orderNumber })
   }
